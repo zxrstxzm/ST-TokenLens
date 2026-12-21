@@ -1013,7 +1013,6 @@
   border-color: var(--tl-accent);
 }
 .tl-pose-list canvas { display: block; width: 100%; height: auto; }
-.tl-chart-cat .tl-pixel-field canvas { filter: drop-shadow(0 0 1px #fffbecbb); }
 @container tl-cat (width < 393px) {
   .tl-pixel-hint { display: none; }
   .tl-pixel-tools button { padding-inline: 6px; }
@@ -1035,9 +1034,6 @@
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
     background: color-mix(in srgb, var(--SmartThemeBlurTintColor, #1a1d28) 86%, transparent);
-  }
-  .tl-chart-cat .tl-pixel-field canvas {
-    filter: none;
   }
 }
 

@@ -13,25 +13,27 @@
 
   // Each row describes a rounded solid. Keep just the skin, including the
   // exposed rim of the previous / next slice, for cheap all-angle rendering.
+  function solid(group, y0, rows, depth, paint, z0 = 0, x0 = 0) {
+    const widest = Math.max(...rows);
+    const profile = rows.map(w => Array.from({ length: w + 1 }, (_, x) =>
+      round(depth * Math.min(1, (w + 1) / (widest + 1) + 0.13) *
+        Math.pow(1 - (x / (w + 0.55)) ** 3, 1 / 3))));
+    rows.forEach((w, i) => {
+      for (let x = -w; x <= w; x++) {
+        const u = abs(x), d = profile[i][u];
+        const inner = Math.min(d - 1, profile[i][u + 1] ?? -1,
+          profile[i - 1]?.[u] ?? -1, profile[i + 1]?.[u] ?? -1);
+        for (let z = -d; z <= d; z++) {
+          if (abs(z) <= inner) continue;
+          const color = paint(x, i, z, d);
+          if (color != null) group.push([x + x0, y0 + i, z + z0, color]);
+        }
+      }
+    });
+  }
+
   function makeKitten() {
     const head = [], body = [], ears = [[], []], tail = [], faces = {}, mouths = {};
-    function solid(group, y0, rows, depth, paint, z0 = 0, x0 = 0) {
-      const profile = rows.map(w => Array.from({ length: w + 1 }, (_, x) =>
-        round(depth * Math.min(1, (w + 1) / (Math.max(...rows) + 1) + 0.13) *
-          Math.pow(1 - (x / (w + 0.55)) ** 3, 1 / 3))));
-      rows.forEach((w, i) => {
-        for (let x = -w; x <= w; x++) {
-          const u = abs(x), d = profile[i][u];
-          const inner = Math.min(d - 1, profile[i][u + 1] ?? -1,
-            profile[i - 1]?.[u] ?? -1, profile[i + 1]?.[u] ?? -1);
-          for (let z = -d; z <= d; z++) {
-            if (abs(z) <= inner) continue;
-            const color = paint(x, i, z, d);
-            if (color != null) group.push([x + x0, y0 + i, z + z0, color]);
-          }
-        }
-      });
-    }
     solid(head, -13, [5,8,10,11,11,12,12,12,12,12,13,13,13,12,11,9,6,4], 9, (x, i, z) => {
       const side = z < 0 ? -z : 0;
       if (x < [-1,-2,-2,-3,-4,-5,-7,-9,-11,-12][i - side]) {
@@ -264,8 +266,8 @@
       }
     }
 
-    function finish(isCat, time, outline = true) {
-      if (isCat && outline && dirty) {
+    function finish(isCat, time) {
+      if (isCat && dirty) {
         // Scan only the dirty bounding box + 2px rim instead of all 48,400 pixels.
         const y0 = Math.max(2, minY - 2), y1 = Math.min(size - 3, maxY + 2);
         const x0 = Math.max(2, minX - 2), x1 = Math.min(size - 3, maxX + 2);
@@ -324,117 +326,18 @@
   }
 
 
-  // Pixel charts traced from the four supplied poses. Spaces are holes;
-  // dots are white fur. Each tail starts at a different edge of the body.
+  // Four sculpted companions. Shapes are built from cross-sections, not images.
   const poses = [
     { name:'三花铃铛' },
-    { name:'奶黄歪头', eyes:[[7,7],[13,5]], tail:(x,y) => y>=13 && x<5 && (x<4 || y>=18),
-      rows:[
-        '            kkk',
-        '         kkkyyyk',
-        '       kkyyyyykk',
-        '      kyyyyyyyyyk k',
-        '    kkyyyyyyyyyyyk',
-        '   kyyyyyy.yykkykk',
-        '  kyyyyyyy..ykkppyk',
-        '  kyykykky...yyppkkk',
-        '   kkyykky.kk..yyyk',
-        '   kyyppy..k.....kk',
-        '   kkypp........k..k',
-        '  kkyyy............k',
-        '    k....kk.......k',
-        ' kk  kk.k..k.....k',
-        'k.k k  kk..k......k',
-        'kyk   ky..........k',
-        'k..k  ky..........k',
-        ' kyk ky...........k',
-        ' k..kky...........k',
-        '  ky.k...........k',
-        '   kkk...........k',
-        '      k..kkkkk..k',
-        '       kk     kk',
-      ] },
-    { name:'灰白翻肚', eyes:[[5,8],[11,5]], tail:(x,y) => y>=21 && x>=16 || y===20 && x>=22,
-      rows:[
-        '          kkk',
-        '       kkksssk',
-        '     kkssssskk',
-        '    ksssssssssk k',
-        '  kksssssssssssk',
-        ' kssssss.sskkskk k',
-        'ksssssss..skkppsk',
-        'ksskssss....sppskk',
-        ' kksskks..k....k..k',
-        ' kssskks.kk....k..k',
-        ' kkspps..........k  kk',
-        ' ksspps.........k.kk..k',
-        'k kss...kk............k',
-        '   kk..k..k...........k',
-        '  k  kk...k..........k',
-        '      ks.k..........k',
-        '      kss...........k',
-        '       kss.........k',
-        '       ksss........k',
-        '        kssss.....k',
-        '         kksss..kk     kk',
-        '           kkkkkskk   ks.k',
-        '                k.skkk..sk',
-        '                 kk.s.s.k',
-        '                   kkkkk',
-      ] },
-    { name:'围巾小白', eyes:[[6,8],[12,6]], tail:(x,y) => y>=13 && x<5,
-      rows:[
-        '           kkkk',
-        '        kkk....k',
-        '      kk......kk',
-        '     k.........k',
-        '   kk...........k',
-        '  k.............k',
-        ' k..........kk...kk',
-        ' k..k.......kkpp.k',
-        '  kk..kk......ppkkk',
-        '  k...kk..k......k',
-        ' kkk.pp.........k',
-        '  k..pp.......kk',
-        '   k.......rrrrrk',
-        ' k  kkkrrrrrrrr.k',
-        'k.k  krrrrr.r....k',
-        'k..k k....r.r....k',
-        ' k..k............k',
-        '  k.k...........k',
-        '   kk...........k',
-        '    kk...k..k..k',
-        '      kkkkkk kk',
-      ] },
-    { name:'捧爪小黑', eyes:[[5,5],[11,7]], tail:(x,y) => y>=13 && x>=14,
-      rows:[
-        '    kkkk',
-        '   kbbbbkkk',
-        '   kkbbbbbbkk',
-        '   kbbbbbbbbbk',
-        '  kbbbbbbbbbbbkk',
-        '  kbbkkbbbbbbbbbk',
-        ' kbppkkbbbbbbbbbbk',
-        'kkkppbbbkbbkkbkbbk',
-        ' kbbbbbbbbbkkbbkk',
-        'kkbbbbbbbbbbppbk',
-        '  kbkkkbkkkbppkk',
-        '   kbbbkbbbkbbbkk',
-        '  kbbbbkbbbkbbk',
-        '  kbbkkbkkbbkk  k',
-        ' kbbbkbbbkbbk  kbk',
-        ' kbbbbbbbbbbbk kbk',
-        ' kbbbbbbbbbbbk kbk',
-        '  kbbbbbbbbbbkkbk',
-        '  kbbbbbbbbbbkbk',
-        '   kbbbkkbbbkkk',
-        '    kkk  kkkk',
-      ] },
+    { name:'橘胖揣手', coat:0xffad55, shadow:0xd26b38, iris:0x7f9138, glint:0xdcff82, tilt:0.04, side:1 },
+    { name:'暹罗立坐', coat:0xf7dfba, shadow:0x59404b, iris:0x287bc6, glint:0x82eaff, tilt:-0.10, side:-1 },
+    { name:'奶牛招财', coat:0x3a374a, shadow:0x282539, iris:0xdb8333, glint:0xffda68, tilt:0.11, side:1 },
+    { name:'布偶团子', coat:0xfff8ef, shadow:0x978b9a, iris:0x5865c1, glint:0x8edfff, tilt:-0.05, side:-1 },
   ];
 
   const poseKey = 'st-tokenlens.cat-pose.v1';
   const mobile = matchMedia('(pointer: coarse), (max-width: 640px)');
-  // On phones start with a smaller model unless the user has chosen one.
+  // Use the loaf as the first mobile companion.
   let pose = mobile.matches ? 1 : 0;
   try {
     const stored = Number(localStorage.getItem(poseKey) ?? pose);
@@ -464,61 +367,171 @@
   }
 
   function buildPose(id) {
-    const { rows, eyes, tail } = poses[id];
-    const h = rows.length, w = Math.max(...rows.map(row => row.length));
-    const palette = { k:0x2c2225, b:0x68666c, s:0xd6d6d6, '.':0xffffff, r:0xec003f, p:0xff9fb7, y:0xffe599 };
-    const grid = rows.map(row => row.padEnd(w)).join('');
-    const depth = thickness([...grid].map(ch => ch !== ' '), w, h);
-    const parts = zones.map(() => []), tailParts = [[],[],[]], open = [], closed = [], dizzy = [], sweat = [];
-    for (let i = 0; i < grid.length; i++) {
-      if (!depth[i]) continue;
-      const x = i%w, y = Math.floor(i/w), ch = grid[i];
-      const u = x-(w-1)/2, v = y-(h-1)/2;
-      const isTail = tail(x,y);
-      const z = isTail ? 1 : Math.min(depth[i], 5);
-      const middle = id === 2 ? 8 : w/2;
-      const zone = isTail || y>11 || ch==='r' ? 5 : ch==='p' ? 4 : y<5 ? (x<middle ? 1 : 2) : 3;
-      const segment = id === 2 ? (x-16)/3.5 : (19-y)/2.25;
-      const part = isTail ? tailParts[clamp(Math.floor(segment),0,2)] : parts[zone];
-      const eye = eyes.find(([a,b]) => x>=a && x<a+2 && y>=b && y<b+2);
-      const point = [u,v,z,palette[ch]];
-      const fur = id===4 ? 'b' : id===1 && y<9 ? 'y' : id===2 && y<10 ? 's' : '.';
-      if (eye) {
-        const [a,b] = eye;
-        open.push(point);
-        closed.push([u,v,z,y===b ? palette[fur] : palette.k]);
-        dizzy.push([u,v,z,palette[fur]]);
-        if (x===a && y===b) {
-          for (let n = -1; n<=1; n++) for (const sign of [-1,1]) {
-            dizzy.push([u+0.5+n*0.8,v+0.5+n*sign*0.8,z+0.7,palette.k]);
-          }
+    const { coat, shadow, iris, glint, side } = poses[id];
+    const tabby = id===1, siam = id===2, tux = id===3, fluff = id===4;
+    const head = [], body = [], ear = [[],[]], tail = [], paw = [], charm = [];
+    const eyes = { open:[], blink:[], dizzy:[] }, mouth = {}, sweat = [];
+    const milk = 0xfffaf0, bib = 0xfff2de, pawShade = 0xe4c8bc, line = 0x302435;
+    const nose = siam ? 0xffad9f : 0xd86c79, whisker = siam || tux ? 0xe1c4bb : 0xac796b;
+    const crown = tabby || fluff ? -10 : -13;
+    const widths = siam ? [4,7,9,10,11,11,11,11,11,11,11,11,10,9,8,6,4,2] :
+      fluff ? [5,8,10,11,12,12,13,13,13,14,13,14,15,13,12,10,7,4] :
+      [5,8,10,11,11,12,12,12,12,12,13,13,13,12,11,10,8,5];
+    const palette = { k:0x211d30, u:iris, i:glint, w:0xffffff, n:nose, m:line,
+      b:0x53c7fe, l:0xa5f2ff, g:0xffb331, y:0xffee8c, d:0xb86936, f:0x259667,
+      a:0x77d66d, v:0x9167da, p:0xff92a5, h:0xffd3dd, t:0x664590, r:0xbd4960 };
+    function stamp(group, x, y, z, rows, step=1) {
+      rows.forEach((row,j) => [...row].forEach((key,i) => {
+        if (palette[key]) group.push([x+i*step, y+j*step, z, palette[key]]);
+      }));
+    }
+    // Fur continues around the skull; a Siamese mask and a tuxedo blaze
+    // taper in opposite directions. The tabby has an M and cheek bars.
+    solid(head, crown, widths, 9, (x,y,z) => {
+      const u = abs(x);
+      if (tabby) {
+        if (z>1 && y>=11 && u<=(y===11?4:y===12?7:10)) return milk;
+        if (y<6 && (u<=1 && y<4 || abs(u-5+Math.floor(y/2))<=1)) return shadow;
+        if (u>=10 && (y===8 || y===11)) return shadow;
+        return y<2 || y>13 ? 0xffc875 : coat;
+      }
+      if (siam) {
+        if (z<1) return y>14 ? 0xd9b89e : coat;
+        const edge = [0,0,0,0,1,5,8,9,10,10,10,10,9,8,7,5,3,0][y];
+        if (u<edge) return y<7 || u>=edge-2 ? 0x896056 : shadow;
+        return u<edge+2 && edge>0 ? 0xcf9e7f : coat;
+      }
+      if (tux) {
+        if (z>1 && (y>=13 || y>=6 && u<=Math.floor((y-6)*0.7))) return milk;
+        if (z<0 && y>14) return bib;
+        return y<3 ? 0x554e65 : coat;
+      }
+      if (z<0) return y<6 ? 0xb3a6af : coat;
+      const blaze = [0,0,0,0,1,1,2,2,3,3,4,5,7,10,16,16,16,16][y];
+      if (u<blaze) return milk;
+      if (u>10 || y>11) return 0xd8c9c5;
+      return y<3 ? 0xb4a2a5 : shadow;
+    });
+    for (const s of [-1,1]) {
+      const group = ear[s<0?0:1];
+      const height = siam ? 11 : 10;
+      for (let j=0; j<height; j++) {
+        const outer = (siam ? 13 : 12) - (j===0 ? 1 : 0) - (fluff ? 1 : 0);
+        const inner = Math.max(3, outer-1-j);
+        const d = 1+Math.floor(j/3);
+        for (let u=inner; u<=outer; u++) for (let z=-d; z<=d; z++) {
+          if (abs(z)<d && u!==inner && u!==outer && j%3 && j<height-1) continue;
+          const pink = z===d && u>inner && u<outer && j>1;
+          const color = pink ? (u===outer-1 ? 0xe58b93 : 0xffb4ad) : tabby ? (j<2 ? shadow : coat) : shadow;
+          group.push([s*u,crown+j-height+4,z+1,color]);
         }
-      } else part.push(point);
-      const back = (ch==='p' || ch==='k' && depth[i]>1) ? fur : ch;
-      part.push([u,v,-z,palette[back]]);
-      if (z===1) part.push([u,v,0,palette[back]]);
+      }
+      if (fluff) for (let i=0; i<4; i++) {
+        head.push([s*(12+i),crown+11+Math.floor(i/2),4,0xffeddd]);
+        head.push([s*(11+i),crown+13+Math.floor(i/2),4,milk]);
+      }
+      const eyeX = s*6-2, eyeY = crown+7;
+      stamp(eyes.open,eyeX,eyeY,9.65,['.kkk.','kwwkk','kwkku','ukkkw','uuuiu','.iii.']);
+      stamp(eyes.blink,eyeX,eyeY+2,9.65,['.kkk.','k...k']);
+      stamp(eyes.dizzy,eyeX,eyeY,9.65,['k...k','.k.k.','..k..','.k.k.','k...k']);
+      for (let j=0; j<4; j++) {
+        head.push([s*(7+j), crown+13, j<2 ? 9.2 : 8.5,siam ? 0xd9807f : 0xff9fa4]);
+        head.push([s*(11+j),crown+12-(j>1 ? 1:0),7,whisker]);
+        head.push([s*(11+j),crown+14+(j>1 ? 1:0),6,whisker]);
+      }
+      if (siam || tux) {
+        for (let j=0; j<3; j++) head.push([s*(5+j), crown+5, 9.2,siam ? 0xd5a188 : 0xe0d4d2]);
+      }
+      solid(head,crown+11,[1,2,2,2,1],1,() => siam ? 0xa37464 : milk,9,s*2);
     }
-    const [ex,ey] = eyes[1];
-    for (const [dx,dy,c] of [[0,0,0x4abcf6],[0,1,0x8ce6ff],[1,1,0x4abcf6]]) {
-      sweat.push([ex+2.8+dx-(w-1)/2,ey-2+dy-(h-1)/2,4,c]);
+    stamp(sweat,-11,crown+4,8.7,['.b.','.b.','bwb','blb','.b.']);
+    for (const mood of ['happy','sweat','dizzy']) {
+      const lips = mouth[mood] = [];
+      stamp(lips,-2,crown+11.7,10.8,mood==='dizzy' ? ['...nnn...','....n....','...mmm...','..mpppm..','...mmm...'] :
+        mood==='sweat' ? ['...nnn...','....n....','....m....','.mmm.mmm.','m.......m'] :
+        ['...nnn...','....n....','....m....','m..m.m..m','.mm...mm.'],0.5);
     }
-    return { parts, tailParts, open, closed, dizzy, sweat, scale:182/Math.max(w,h) };
+    // A loaf, a tall point cat, a waving kitten and a reclining longhair.
+    const trunk = tabby ? [8,10,12,13,13,13,13,13,12,10,7] : fluff ? [7,10,12,13,13,12,11,10,9,6,4] :
+      siam ? [5,6,6,6,6,6,7,7,7,8,8,8,8,7,6,4] : [6,7,7,8,8,8,8,9,9,9,9,9,9,8,7,5];
+    const bottom = 16, y0 = bottom-trunk.length+1;
+    solid(body,y0,trunk,8,(x,y,z) => {
+      if (tabby && abs(x)>9 && (y===3 || y===6)) return shadow;
+      if (z>0 && abs(x)<(fluff ? 9 : tux ? 5 : 7)) return y<3 ? pawShade : milk;
+      if (siam && y>11) return 0xc09070;
+      return fluff && abs(x)>9 ? 0xdccdc9 : coat;
+    },-2);
+    for (const s of [-1,1]) {
+      if (siam || tux) solid(body,10,[1,2,3,3,3,3,2],4,(_,j) => j>4 ? shadow : coat,-2,s*8);
+      if (tux && s===-1) continue;
+      const leg = tabby ? [1,2,3,3,3,2] : fluff ? [2,3,3,4,4,3,2] : [1,2,2,2,2,2,2,3,3,3,2];
+      solid(body,18-leg.length,leg,3,(x,j) => {
+        const fromToe = leg.length-1-j;
+        if (siam) return fromToe<5 ? shadow : coat;
+        if (fromToe===0 || fromToe===1 && abs(x)===1) return pawShade;
+        if (fromToe<4) return milk;
+        return fluff ? 0xe9dcd6 : coat;
+      },fluff?8:6,s*(tabby?3.5:fluff?6:4));
+    }
+    if (tabby) {
+      // Little sprout pinned between the ears; two tucked paws.
+      stamp(charm,-5,-16,4,['fff.....ff','faaa..faaf','.faaa.faaf','..fffafff.','.....f....','.....f....']);
+      stamp(charm,-1,-11,6,['.g.','gyg','.g.']);
+    } else if (siam) {
+      solid(body,4,[7,7,7],7,(_,i) => i===1 ? 0x4de7cb : 0x137c80);
+      stamp(charm,-2,6,8,['.gyy.','gy...','gy..y','gyygg','.ggg.']);
+    } else if (tux) {
+      solid(paw,3,[1,3,4,4,4,4,4,3,3,3,2],3,(_,i) => i>7 ? coat : i===7 ? pawShade : milk,8,-10);
+      stamp(paw,-13,4,11.1,['..p.p..','p.p.p.p','p.....p','..ppp..','.pphpp.','.ppppp.']);
+      stamp(charm,-4,5,8,['tt.....tt','vvt...tvv','vvvhhpvvv','tvvpppvvt','tt.....tt']);
+    } else {
+      stamp(charm,5,-11,8,['..ww..','..wh..','wwyyww','whygwh','..wh..','..ww..']);
+      for (const s of [-1,1]) for (let j=0;j<3;j++) {
+        body.push([s*(4-j),8+j,9,0xd7c6c7]);
+        body.push([s*(8-j),8+j,8,0xe1d3d4]);
+      }
+    }
+    const curve = tabby ? [[9,11],[12,10],[15,9],[16,7],[17,5],[16,3],[15,2]] :
+      fluff ? [[8,11],[12,11],[15,9],[16,7],[17,4],[17,1],[16,-1]] :
+      [[6,14],[10,14],[13,13],[15,11],[16,8],[16,5],[15,3],[14,2]];
+    curve.forEach(([x,y],i) => {
+      const part = [], thick = fluff && i>1 && i<6;
+      const color = tabby ? (i%2 ? shadow : i===6 ? milk : coat) : fluff ? (i>=5 ? milk : shadow) :
+        tux && i>=6 ? milk : shadow;
+      solid(part,y-(thick?3:2),thick ? [2,3,3,3,3,3,2] : [1,2,2,2,1],thick?3:2,()=>color,-5,x*side);
+      tail.push(part);
+    });
+    return { head,body,ear,tail,paw,charm,eyes,mouth,sweat,crown };
   }
 
-  function paintPose(render, id, mood, time, yaw, pitch, look, bright) {
-    const model = poses[id].model ??= buildPose(id);
-    const { parts, tailParts, open, closed, dizzy, sweat, scale } = model;
-    const rocking = sin(time*2.3+id) * 0.85;
-    const tilt = id===2 ? 0.115 : 0.045;
-    const root = joint(yaw + look*0.65 + sin(time*1.5)*0.06, pitch, rocking*tilt, scale, rocking*0.26);
-    tailParts.forEach((group,n) => {
-      const swing = n*0.5*sin(time*3.2);
-      render.draw(root,group,5,bright,id===2 ? 0 : swing,id===2 ? swing : -abs(swing)*0.55);
-    });
-    for (let z=1; z<parts.length; z++) render.draw(root, parts[z], z, bright);
-    const blink = time%4.1 > 3.87;
-    render.draw(root, mood==='dizzy' ? dizzy : blink ? closed : open, 3, bright);
-    if (mood==='sweat') render.draw(root, sweat, 3, bright, 0, 0.25*sin(time*3));
+  function paintPose(render,id,mood,time,yaw,pitch,look,bright) {
+    const spec = poses[id];
+    const cat = spec.model ??= buildPose(id);
+    const scale = id===4 ? 4.55 : 4.86;
+    const pulse = sin(time*2.5), wag = sin(time*2.1), sway = sin(time*1.4);
+    const base = joint(yaw,pitch,0,scale);
+    const turn = yaw+look*0.86+sway*0.12, nod = pitch+0.038*pulse;
+    const tilt = spec.tilt+sway*0.048+look*0.23, lift = 0.36*pulse, pivot = cat.crown+9;
+    const top = joint(turn,nod,tilt,scale,lift,pivot,1,1);
+    const fine = joint(turn,nod,tilt,scale,lift,pivot,0.49,2);
+    const { draw } = render;
+    for (let i=0; i<cat.tail.length; i++) {
+      const t = i/(cat.tail.length-1);
+      draw(base,cat.tail[i],5,bright,1.55*wag*t*t,1.2*cos(time*2.1)*t*t);
+    }
+    draw(base,cat.body,5,bright);
+    draw(top,cat.head,3,bright);
+    for (let i=0;i<2;i++) {
+      const flick = Math.max(0,sin(time*1.8+i*0.74))**52;
+      draw(top,cat.ear[i],i+1,bright,(i?1:-1)*flick*0.65,flick);
+    }
+    const blink = time%4.4 > 4.22 || id===1 && time%6.2>5.65;
+    const eye = mood==='dizzy' ? cat.eyes.dizzy : blink ? cat.eyes.blink : cat.eyes.open;
+    draw(top,eye,3,bright,look*0.8);
+    draw(fine,cat.mouth[mood],3,bright);
+    if (mood==='sweat') draw(top,cat.sweat,3,bright,0,0.22*wag);
+    draw(id===1 || id===4 ? top : base,cat.charm,4,bright,0,id===2 ? 0.32*pulse : 0);
+    if (id===3) draw(base,cat.paw,5,bright,0.9*wag,0.95*sin(time*3.1));
   }
 
 
@@ -673,7 +686,7 @@
     const motionKey = 'st-tokenlens.still.v1';
     let preference = null;
     try { preference = localStorage.getItem(motionKey); } catch { /* optional */ }
-    let paused = preference === null ? motion.matches : preference === 'true';
+    let paused = preference === null ? (mobile.matches || motion.matches) : preference === 'true';
     const controller = new AbortController();
     const listen = (el, name, fn) => el.addEventListener(name, fn, { signal:controller.signal });
     let job = 0, messageTimer, animation, last = 0, start = -Infinity, lastInteract = performance.now();
@@ -693,7 +706,7 @@
       const active = drag || now-start < 1450;
       const resting = mobile.matches && !active && (now - lastInteract > 8000);
       const interval = mobile.matches ? (active ? 32 : resting ? 140 : 82) : (active ? 16 : 40);
-      if (now-last >= interval || !last || paused) {
+      if (now-last >= interval || !last || (paused && !drag)) {
         const dt = Math.min(0.1,(now-last)/1000);
         last = now;
         const time = paused ? 0 : now/1000;
@@ -707,7 +720,7 @@
         if (picture) paintImage(render, time, yaw, pitch, paused ? 1 : (now-start)/1450);
         else if (pose) paintPose(render, pose, canvas.dataset.mood, time, yaw, pitch, look, bright);
         else paintKitten(render, canvas.dataset.mood, time, yaw, pitch, look, bright);
-        render.finish(!picture, time, !pose);
+        render.finish(!picture, time);
       }
       if (!paused) animation = requestAnimationFrame(animate);
     }
@@ -715,11 +728,12 @@
       if (!animation) animation = requestAnimationFrame(animate);
     }
     function changeMode(assemble) {
+      lastInteract = performance.now();
       last = look = target = 0;
       motionBtn.textContent = paused ? '播放' : '静止';
       motionBtn.setAttribute('aria-pressed', String(paused));
       stage.classList.toggle('tl-has-image', !!picture);
-      stage.classList.toggle('tl-chart-cat', !!pose && !picture);
+
       choose.hidden = !!picture;
       choose.querySelector('strong').textContent = poses[pose].name;
       models.forEach((btn,i) => btn.setAttribute('aria-pressed',String(i===pose)));
@@ -730,7 +744,7 @@
       bg.hidden = !picture?.background;
       bg.textContent = picture?.keep ? '自动去底' : '保留原底';
       upload.querySelector('span').textContent = picture ? '换图' : '导入图片';
-      canvas.setAttribute('aria-label', picture ? '像素粒子图，轻点重新聚合，拖动旋转' : pose ? poses[pose].name + '，点头顶两侧、脸、腮红或身体查看分类' : label);
+      canvas.setAttribute('aria-label', picture ? '像素粒子图，轻点重新聚合，拖动旋转' : pose ? poses[pose].name + '，点左右耳、脸、配饰或身体查看分类' : label);
       start = assemble && !paused ? performance.now() : -Infinity;
       yaw = picture || pose ? 0 : -0.16;
       pitch = picture || pose ? 0 : 0.09;
@@ -742,11 +756,18 @@
       choose.setAttribute('aria-expanded',String(show));
       if (!show || painted) return;
       models.forEach((btn,i) => {
-        const icon = renderer(btn.querySelector('canvas'));
-        icon.clear();
-        if (i) paintPose(icon,i,'happy',0,0,0,0,0);
-        else paintKitten(icon,'happy',0,-0.13,0.05,0,0);
-        icon.finish(false,0);
+        // Cache only detached thumbnails, not the panel and its listeners.
+        if (!poses[i].thumbnail) {
+          const cache = document.createElement('canvas');
+          cache.width = cache.height = size;
+          const icon = renderer(cache);
+          icon.clear();
+          if (i) paintPose(icon,i,'happy',0,0,0,0,0);
+          else paintKitten(icon,'happy',0,-0.13,0.05,0,0);
+          icon.finish(false,0);
+          poses[i].thumbnail = cache;
+        }
+        btn.querySelector('canvas').getContext('2d').drawImage(poses[i].thumbnail,0,0);
       });
       painted = true;
     }
@@ -815,6 +836,7 @@
       drag = null;
       yaw = Math.atan2(sin(yaw), cos(yaw));
       hold = performance.now()+760;
+      if (moved && paused) refresh();
       if (!moved && e.type === 'pointerup') {
         if (picture) changeMode(true);
         else if (zone) onSelect(zones[zone]);
@@ -822,12 +844,14 @@
     }
     for (const event of ['pointerup','pointercancel','lostpointercapture']) listen(canvas,event,release);
     listen(document, 'visibilitychange', refresh);
-    listen(motion, 'change', () => {
+    function syncMotion() {
       if (preference === null) {
-        paused = motion.matches;
+        paused = mobile.matches || motion.matches;
         changeMode(false);
       }
-    });
+    }
+    listen(motion, 'change', syncMotion);
+    listen(mobile, 'change', syncMotion);
     listen(motionBtn, 'click', () => {
       paused = !paused;
       preference = String(paused);
@@ -891,4 +915,3 @@
   }
   globalThis.STTokenLensCat = { buildCatFigurineHTML, bindCatFigurineInteractions };
 })();
-

@@ -123,21 +123,27 @@ export async function countTokensBatch(texts, concurrency = 12) {
 
 /**
  * Resolve current max context limit from ST context / DOM.
+ * Prioritizes Chat Completion (openai_max_context) when using Chat Completion API
+ * so it doesn't accidentally return Text Completion's 8192 fallback.
  * @returns {number}
  */
 export function getMaxContextTokens() {
   const ctx = getSTContext();
+  const isChatCompletion = ctx?.mainApi === 'openai' || !ctx?.mainApi;
+  const oaiMax = Number(
+    ctx?.chatCompletionSettings?.openai_max_context ||
+    document.querySelector('#openai_max_context')?.value ||
+    0,
+  );
+  if (isChatCompletion && Number.isFinite(oaiMax) && oaiMax > 0) {
+    return oaiMax;
+  }
   if (typeof ctx?.maxContext === 'number' && ctx.maxContext > 0) {
     return ctx.maxContext;
   }
-  const oaiMax = Number(ctx?.chatCompletionSettings?.openai_max_context);
   if (Number.isFinite(oaiMax) && oaiMax > 0) return oaiMax;
 
-  const domVal = Number(
-    document.querySelector('#openai_max_context')?.value ||
-    document.querySelector('#max_context')?.value ||
-    0,
-  );
+  const domVal = Number(document.querySelector('#max_context')?.value || 0);
   if (Number.isFinite(domVal) && domVal > 0) return domVal;
   return 0;
 }

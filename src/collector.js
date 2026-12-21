@@ -77,6 +77,7 @@ export async function loadSTModules() {
     openai: null,
     worldInfo: null,
     extensions: null,
+    regex: null,
   };
   const tryImport = async (path) => {
     try {
@@ -85,16 +86,18 @@ export async function loadSTModules() {
       return null;
     }
   };
-  const [script, openai, worldInfo, extensions] = await Promise.all([
+  const [script, openai, worldInfo, extensions, regex] = await Promise.all([
     tryImport('../../../../../script.js'),
     tryImport('../../../../openai.js'),
     tryImport('../../../../world-info.js'),
     tryImport('../../../../extensions.js'),
+    tryImport('../../../regex/engine.js'),
   ]);
   mods.script = script;
   mods.openai = openai;
   mods.worldInfo = worldInfo;
   mods.extensions = extensions;
+  mods.regex = regex;
   cachedModules = mods;
   return mods;
 }
@@ -683,13 +686,93 @@ async function collectCharacterItems() {
   return candidates;
 }
 
+const LEAK_RULES = [
+  {
+    id: 'html_comment',
+    label: '正文注释 <!-- -->',
+    scriptName: 'TokenLens-不发送正文注释',
+    findRegex: '/<!--[\\s\\S]*?-->/g',
+    testRe: /<!--[\s\S]*?-->/g,
+  },
+  {
+    id: 'image_tag',
+    label: '<image> 生图标签',
+    scriptName: 'TokenLens-不发送image标签',
+    findRegex: '/<image>[\\s\\S]*?<\\/image>/gi',
+    testRe: /<image>[\s\S]*?<\/image>/gi,
+  },
+  {
+    id: 'pocket_status',
+    label: '<pocket_status> 状态栏',
+    scriptName: 'TokenLens-不发送pocket_status',
+    findRegex: '/<pocket_status>[\\s\\S]*?<\\/pocket_status>/gi',
+    testRe: /<pocket_status>[\s\S]*?<\/pocket_status>/gi,
+  },
+  {
+    id: 'style_tag',
+    label: '<style> 内嵌样式',
+    scriptName: 'TokenLens-不发送style样式',
+    findRegex: '/<style[\\s\\S]*?<\\/style>/gi',
+    testRe: /<style[\s\S]*?<\/style>/gi,
+  },
+  {
+    id: 'details_tag',
+    label: '<details> 折叠块',
+    scriptName: 'TokenLens-不发送details折叠块',
+    findRegex: '/<details[\\s\\S]*?<\\/details>/gi',
+    testRe: /<details[\s\S]*?<\/details>/gi,
+  },
+];
+
+function applyPromptRegex(mods, text, isUser, depth) {
+  const fn = mods.regex?.getRegexedString;
+  if (typeof fn !== 'function') return text;
+  const placement = isUser
+    ? (mods.regex?.regex_placement?.USER_INPUT ?? 1)
+    : (mods.regex?.regex_placement?.AI_OUTPUT ?? 2);
+  try {
+    const out = fn(text, placement, { isPrompt: true, depth });
+    return typeof out === 'string' ? out : text;
+  } catch {
+    return text;
+  }
+}
+
+function findSuspiciousPromptRegexes() {
+  const ctx = getSTContext();
+  const list = [];
+  const globalRegex = ctx?.extensionSettings?.regex;
+  const char = ctx?.characters?.[ctx?.characterId];
+  const charRegex = char?.data?.extensions?.regex_scripts;
+  for (const script of [...(Array.isArray(globalRegex) ? globalRegex : []), ...(Array.isArray(charRegex) ? charRegex : [])]) {
+    if (!script || script.disabled || !script.promptOnly) continue;
+    const pat = String(script.findRegex || '');
+    if (pat.includes('¥')) {
+      list.push({
+        name: script.scriptName || '未命名正则',
+        reason: '正则中疑似包含全角 ¥ 符号而非反斜杠 \\，会导致无法匹配',
+      });
+    }
+  }
+  return list;
+}
+
 /**
- * Collect Chat History token breakdown (total + heaviest individual floors).
+ * Collect Chat History token breakdown (total + heaviest individual floors),
+ * applying SillyTavern's real `isPrompt: true` regex pipeline so counts reflect
+ * what is ACTUALLY sent to the AI, plus auditing regex effectiveness & leaks.
  */
-async function collectHistoryItems(targetMesId = null) {
+async function collectHistoryItems(mods, targetMesId = null) {
   const ctx = getSTContext();
   const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
-  if (!chat.length) return { items: [], totalHistoryTokens: 0, messageCount: 0 };
+  const emptyAudit = {
+    engineAvailable: typeof mods.regex?.getRegexedString === 'function',
+    filteredFloors: 0,
+    totalSavedTokens: 0,
+    leaks: [],
+    suspiciousScripts: findSuspiciousPromptRegexes(),
+  };
+  if (!chat.length) return { items: [], totalHistoryTokens: 0, messageCount: 0, regexAudit: emptyAudit };
 
   const maxIdx = targetMesId !== null && targetMesId !== undefined
     ? Math.min(chat.length - 1, Number(targetMesId))
@@ -699,52 +782,115 @@ async function collectHistoryItems(targetMesId = null) {
   for (let i = 0; i <= maxIdx; i++) {
     const m = chat[i];
     if (!m || m.is_system) continue;
-    const text = String(m.mes || '');
-    if (!text.trim()) continue;
-    visibleMessages.push({ mesId: i, msg: m, text });
+    const rawText = String(m.mes || '');
+    if (!rawText.trim()) continue;
+    const depth = maxIdx - i;
+    const sentText = applyPromptRegex(mods, rawText, Boolean(m.is_user), depth);
+    visibleMessages.push({
+      mesId: i,
+      msg: m,
+      rawText,
+      sentText,
+      wasFiltered: sentText !== rawText,
+    });
   }
 
-  const counts = await countTokensBatch(visibleMessages.map(v => v.text));
+  const sentCounts = await countTokensBatch(visibleMessages.map(v => v.sentText));
+  const filteredEntries = visibleMessages.filter(v => v.wasFiltered);
+  const rawCountsForFiltered = filteredEntries.length
+    ? await countTokensBatch(filteredEntries.map(v => v.rawText))
+    : [];
+  const rawCountByMesId = new Map();
+  filteredEntries.forEach((v, idx) => rawCountByMesId.set(v.mesId, rawCountsForFiltered[idx]));
+
   let totalHistoryTokens = 0;
+  let totalSavedTokens = 0;
+  let filteredFloors = 0;
+
   const enriched = visibleMessages.map((v, idx) => {
-    const t = counts[idx];
-    totalHistoryTokens += t;
-    return { ...v, tokens: t };
+    const sentTokens = sentCounts[idx];
+    const rawTokens = v.wasFiltered ? (rawCountByMesId.get(v.mesId) ?? sentTokens) : sentTokens;
+    const savedTokens = Math.max(0, rawTokens - sentTokens);
+    if (savedTokens > 0) {
+      totalSavedTokens += savedTokens;
+      filteredFloors++;
+    }
+    totalHistoryTokens += sentTokens;
+    return { ...v, tokens: sentTokens, rawTokens, savedTokens };
   });
 
-  // Sort by token desc to highlight heaviest floors, keep top 20 (or all if <= 20)
+  // Detect leaked tags/comments that are STILL inside sentText after prompt-only regexes
+  const leakCandidates = [];
+  for (const rule of LEAK_RULES) {
+    let matchedText = '';
+    let matchCount = 0;
+    let floorCount = 0;
+    for (const v of enriched) {
+      const matches = v.sentText.match(rule.testRe);
+      if (matches && matches.length) {
+        floorCount++;
+        matchCount += matches.length;
+        matchedText += matches.join('\n') + '\n';
+      }
+    }
+    if (matchCount > 0) {
+      leakCandidates.push({
+        id: rule.id,
+        label: rule.label,
+        scriptName: rule.scriptName,
+        findRegex: rule.findRegex,
+        matchCount,
+        floorCount,
+        matchedText,
+        tokens: 0,
+      });
+    }
+  }
+  if (leakCandidates.length) {
+    const leakTokenCounts = await countTokensBatch(leakCandidates.map(l => l.matchedText));
+    leakCandidates.forEach((l, idx) => {
+      l.tokens = leakTokenCounts[idx];
+      delete l.matchedText;
+    });
+  }
+  const leaks = leakCandidates.filter(l => l.tokens >= 10).sort((a, b) => b.tokens - a.tokens);
+
+  // Sort by actual sent tokens desc to highlight heaviest floors, keep top 25
   const heavy = [...enriched]
     .sort((a, b) => b.tokens - a.tokens)
     .slice(0, 25);
 
   const items = heavy.map((h) => {
     const sender = h.msg.name || (h.msg.is_user ? '用户' : 'AI');
-    const preview = h.text.replace(/\s+/g, ' ').trim().slice(0, 46);
-    const hasHtml = /<(div|style|table|details|section|iframe|script)\b/i.test(h.text);
+    const preview = h.sentText.replace(/\s+/g, ' ').trim().slice(0, 44);
+    const hasHtml = /<(div|style|table|details|section|iframe|script|image|pocket_status)\b|<!--/i.test(h.sentText);
+    const savedTag = h.savedTokens > 0 ? ` · 正则已省 -${h.savedTokens >= 1000 ? (h.savedTokens / 1000).toFixed(1) + 'k' : h.savedTokens}t` : '';
     return {
       uid: `hist:${h.mesId}`,
       category: 'history',
       subType: 'chat_message',
-      title: `#${h.mesId}楼 · ${sender}${hasHtml ? ' [含HTML/状态栏]' : ''}`,
-      subtitle: `${preview}${h.text.length > 46 ? '…' : ''}`,
+      title: `#${h.mesId}楼 · ${sender}${hasHtml ? ' [含标签/注释]' : ''}`,
+      subtitle: `${preview || '(经正则过滤后为空)'}${h.sentText.length > 44 ? '…' : ''}${savedTag}`,
       enabled: !h.msg.is_system,
       order: h.mesId,
-      rawContent: h.text,
-      resolvedContent: h.text,
+      rawContent: h.sentText,
+      resolvedContent: h.sentText,
       tokens: h.tokens,
       editable: false,
-      toggleable: true, // hide / unhide floor from context (is_system)
+      toggleable: true,
       jumpable: true,
       meta: {
         mesId: h.mesId,
         sender,
         isUser: Boolean(h.msg.is_user),
         hasHtml,
+        rawTokens: h.rawTokens,
+        savedTokens: h.savedTokens,
+        originalRaw: h.rawText,
       },
     };
   });
 
-  // If there are remaining smaller floors not shown in top 25, add a summary row
   const shownTokens = heavy.reduce((s, h) => s + h.tokens, 0);
   const restCount = enriched.length - heavy.length;
   const restTokens = Math.max(0, totalHistoryTokens - shownTokens);
@@ -754,7 +900,7 @@ async function collectHistoryItems(targetMesId = null) {
       category: 'history',
       subType: 'chat_rest_summary',
       title: `其余 ${restCount} 条较短消息汇总`,
-      subtitle: `共 ${enriched.length} 条可见楼层，上方仅列出占用最高的 ${heavy.length} 条`,
+      subtitle: `共 ${enriched.length} 条可见楼层，上方仅列出实发占用最高的 ${heavy.length} 条`,
       enabled: true,
       order: 999999,
       rawContent: '',
@@ -767,7 +913,18 @@ async function collectHistoryItems(targetMesId = null) {
     });
   }
 
-  return { items, totalHistoryTokens, messageCount: enriched.length };
+  return {
+    items,
+    totalHistoryTokens,
+    messageCount: enriched.length,
+    regexAudit: {
+      engineAvailable: typeof mods.regex?.getRegexedString === 'function',
+      filteredFloors,
+      totalSavedTokens,
+      leaks,
+      suspiciousScripts: findSuspiciousPromptRegexes(),
+    },
+  };
 }
 
 /**
@@ -790,7 +947,7 @@ export async function collectBreakdown({
     collectPresetItems(mods, includeDisabled),
     collectWorldInfoItems(mods, snapshot, includeDisabled),
     collectCharacterItems(),
-    collectHistoryItems(mesId),
+    collectHistoryItems(mods, mesId),
   ]);
 
   // Build known texts set so dynamic injection diffing doesn't double-count
@@ -848,6 +1005,7 @@ export async function collectBreakdown({
     actualPayloadTokens,
     totals,
     historyMessageCount: historyRes.messageCount,
+    regexAudit: historyRes.regexAudit,
     items: allItems,
   };
 }

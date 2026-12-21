@@ -7,7 +7,7 @@
 
 import { CATEGORY_META, collectBreakdown } from './collector.js';
 import { countTokens } from './tokenizer.js';
-import { toggleItem, saveItemContent, jumpToNative } from './actions.js';
+import { toggleItem, saveItemContent, jumpToNative, createPromptOnlyRegex } from './actions.js';
 import './catFigurine.js';
 const { buildCatFigurineHTML, bindCatFigurineInteractions } = globalThis.STTokenLensCat;
 
@@ -523,8 +523,9 @@ export class TokenLensUI {
     }
 
     const totalDenom = Math.max(1, r.estimatedTotal);
+    const auditHtml = this.buildRegexAuditHTML(r.regexAudit, catId);
 
-    listEl.innerHTML = items.map(item => {
+    listEl.innerHTML = auditHtml + items.map(item => {
       const cat = CATEGORY_META[item.category] || CATEGORY_META.injection;
       const pct = ((item.tokens / totalDenom) * 100).toFixed(1);
       const isExpanded = this.state.expandedUid === item.uid;
@@ -551,11 +552,14 @@ export class TokenLensUI {
       ` : '';
 
       const draftVal = this.state.drafts.has(item.uid) ? this.state.drafts.get(item.uid) : item.rawContent;
+      const statNote = item.subType === 'chat_message' && item.meta?.savedTokens > 0
+        ? `实发 ${fmtNum(item.tokens)} t（原文 ${fmtNum(item.meta.rawTokens)} t · 正则已省 -${fmtNum(item.meta.savedTokens)} t）`
+        : `原占 ${fmtNum(item.tokens)} t · ${draftVal.length} 字`;
       const editorHtml = isExpanded ? `
         <div class="tl-editor">
           <textarea class="tl-textarea" data-tl-textarea="${esc(item.uid)}" ${item.editable ? '' : 'readonly'} rows="5">${esc(draftVal)}</textarea>
           <div class="tl-editor-bar">
-            <span class="tl-editor-stat" data-tl-editor-stat="${esc(item.uid)}">原占 ${fmtNum(item.tokens)} t · ${draftVal.length} 字</span>
+            <span class="tl-editor-stat" data-tl-editor-stat="${esc(item.uid)}">${statNote}</span>
             <div class="tl-editor-actions">
               <button type="button" class="tl-btn" data-tl-copy="${esc(item.uid)}"><i class="fa-regular fa-copy"></i><span>复制</span></button>
               ${item.editable ? `
@@ -596,9 +600,87 @@ export class TokenLensUI {
     this.bindDetailEvents(items);
   }
 
+  buildRegexAuditHTML(audit, catId) {
+    if (!audit || (catId !== 'history' && catId !== 'all')) return '';
+    if (catId === 'all' && !audit.leaks?.length && !audit.suspiciousScripts?.length) return '';
+
+    const parts = [];
+    if (audit.totalSavedTokens > 0) {
+      parts.push(`
+        <div class="tl-audit-row tl-audit-ok">
+          <i class="fa-solid fa-shield-halved"></i>
+          <span>后端正则已生效：拦截 ${audit.filteredFloors} 楼，实发已省 <strong>-${fmtNum(audit.totalSavedTokens)} t</strong>（以下展示的是实际发给 AI 的正文）</span>
+        </div>
+      `);
+    } else if (catId === 'history') {
+      parts.push(`
+        <div class="tl-audit-row tl-audit-info">
+          <i class="fa-solid fa-circle-info"></i>
+          <span>${audit.engineAvailable ? '当前楼层暂无被「仅影响后端提示词」正则过滤掉的内容' : '未检测到酒馆正则引擎，当前按原始聊天正文估算'}</span>
+        </div>
+      `);
+    }
+
+    for (const bad of (audit.suspiciousScripts || [])) {
+      parts.push(`
+        <div class="tl-audit-row tl-audit-warn">
+          <i class="fa-solid fa-triangle-exclamation"></i>
+          <span>正则「${esc(bad.name)}」可能失效：${esc(bad.reason)}</span>
+        </div>
+      `);
+    }
+
+    if (audit.leaks?.length) {
+      const leakRows = audit.leaks.map((l, idx) => `
+        <div class="tl-leak-row">
+          <div class="tl-leak-info">
+            <span class="tl-leak-badge">仍在发送</span>
+            <strong>${esc(l.label)}</strong>
+            <span class="tl-leak-meta">${l.floorCount} 楼 · 约 ${fmtShort(l.tokens)} t</span>
+          </div>
+          <button type="button" class="tl-btn tl-btn-primary tl-leak-btn" data-tl-create-regex="${idx}" title="创建「仅影响后端提示词」全局正则：自己能看但不发给 AI">
+            <i class="fa-solid fa-wand-magic-sparkles"></i><span>不发给AI</span>
+          </button>
+        </div>
+      `).join('');
+      parts.push(`<div class="tl-leak-list">${leakRows}</div>`);
+    }
+
+    return `<div class="tl-audit-card">${parts.join('')}</div>`;
+  }
+
   bindDetailEvents(items) {
     const byUid = new Map(items.map(i => [i.uid, i]));
     const listEl = this.win.querySelector('[data-tl="list"]');
+
+    // One-click prompt-only regex creation with confirmation
+    listEl.querySelectorAll('[data-tl-create-regex]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const idx = Number(btn.dataset.tlCreateRegex);
+        const leak = this.state.report?.regexAudit?.leaks?.[idx];
+        if (!leak) return;
+        const ok = window.confirm(
+          `是否为「${leak.label}」创建一条酒馆全局正则？\n\n` +
+          `• 规则名称：${leak.scriptName}\n` +
+          `• 匹配正则：${leak.findRegex}\n` +
+          `• 生效方式：仅影响后端提示词（你在聊天里照常可见，但发给 AI 时会自动去除，预计立省约 ${fmtNum(leak.tokens)} tokens）`,
+        );
+        if (!ok) return;
+        btn.disabled = true;
+        try {
+          await createPromptOnlyRegex({
+            scriptName: leak.scriptName,
+            findRegex: leak.findRegex,
+          });
+          await this.refresh();
+        } catch (err) {
+          console.error('[TokenLens] createPromptOnlyRegex failed:', err);
+          window.toastr?.error?.(err?.message || String(err), 'Token透视镜');
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      });
+    });
 
     listEl.querySelectorAll('[data-tl-toggle]').forEach(input => {
       input.addEventListener('change', async () => {

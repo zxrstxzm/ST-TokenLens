@@ -475,3 +475,58 @@ export async function jumpToNative(item, closeModal) {
       toast('info', '该条目暂无可跳转的原生界面');
   }
 }
+
+/**
+ * Create (or re-enable) a global SillyTavern Regex script configured as
+ * `promptOnly: true, markdownOnly: false` so the user still sees the content
+ * in chat while stripping it before sending to the LLM.
+ * @param {{ scriptName: string, findRegex: string }} rule
+ */
+export async function createPromptOnlyRegex({ scriptName, findRegex }) {
+  const ctx = getSTContext();
+  const extSettings = ctx?.extensionSettings;
+  if (!extSettings) throw new Error('无法读取 SillyTavern extensionSettings');
+  if (!Array.isArray(extSettings.regex)) extSettings.regex = [];
+
+  const existing = extSettings.regex.find(
+    s => s && (s.findRegex === findRegex || s.scriptName === scriptName),
+  );
+
+  if (existing) {
+    existing.disabled = false;
+    existing.promptOnly = true;
+    existing.markdownOnly = false;
+    existing.replaceString = '';
+    if (!Array.isArray(existing.placement) || !existing.placement.includes(2)) {
+      existing.placement = [1, 2];
+    }
+    toast('success', `已启用并修正现有正则「${existing.scriptName}」（仅影响后端提示词）`);
+  } else {
+    const id = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+      ? crypto.randomUUID()
+      : `tl-regex-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    extSettings.regex.push({
+      id,
+      scriptName,
+      findRegex,
+      replaceString: '',
+      trimStrings: [],
+      placement: [1, 2], // USER_INPUT (1) & AI_OUTPUT (2)
+      disabled: false,
+      markdownOnly: false,
+      promptOnly: true,
+      runOnEdit: true,
+      substituteRegex: 0,
+      minDepth: null,
+      maxDepth: null,
+    });
+    toast('success', `已创建全局正则「${scriptName}」：前台可见，发给 AI 时自动去除`);
+  }
+
+  try {
+    const mods = await loadSTModules();
+    (mods.script?.saveSettingsDebounced || ctx?.saveSettingsDebounced)?.();
+  } catch { /* ignore */ }
+  return true;
+}

@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Token 透视镜 (ST-TokenLens) · 3D 像素咪预览</title>
+  <link rel="stylesheet" href="./style.css" />
+  <style>
+    :root {
+      --SmartThemeBlurTintColor: #171923;
+      --SmartThemeBodyColor: #edf0f7;
+      --SmartThemeBorderColor: rgba(255, 255, 255, 0.22);
+      --SmartThemeQuoteColor: #818cf8;
+      --SmartThemeBlurStrength: 22px;
+      --mainFontFamily: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    body[data-theme="light"] {
+      --SmartThemeBlurTintColor: #f7f8fc;
+      --SmartThemeBodyColor: #1f2433;
+      --SmartThemeBorderColor: rgba(31, 36, 51, 0.22);
+      --SmartThemeQuoteColor: #4f46e5;
+    }
+
+    body[data-theme="celadon"] {
+      --SmartThemeBlurTintColor: #182729;
+      --SmartThemeBodyColor: #e6f4f1;
+      --SmartThemeBorderColor: rgba(153, 217, 210, 0.3);
+      --SmartThemeQuoteColor: #5eead4;
+    }
+
+    body[data-theme="rose"] {
+      --SmartThemeBlurTintColor: #fbf1f4;
+      --SmartThemeBodyColor: #3b2430;
+      --SmartThemeBorderColor: rgba(190, 96, 132, 0.28);
+      --SmartThemeQuoteColor: #db2777;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      font-family: var(--mainFontFamily);
+      background:
+        radial-gradient(circle at 18% 22%, rgba(99, 102, 241, 0.35), transparent 45%),
+        radial-gradient(circle at 82% 76%, rgba(56, 189, 248, 0.28), transparent 48%),
+        linear-gradient(135deg, #0f121c 0%, #1b2034 100%);
+      color: var(--SmartThemeBodyColor);
+      overflow: hidden;
+    }
+
+    body[data-theme="light"] {
+      background:
+        radial-gradient(circle at 18% 22%, rgba(129, 140, 248, 0.28), transparent 45%),
+        radial-gradient(circle at 82% 76%, rgba(56, 189, 248, 0.24), transparent 48%),
+        linear-gradient(135deg, #e2e8f5 0%, #f1f4fb 100%);
+    }
+
+    body[data-theme="celadon"] {
+      background:
+        radial-gradient(circle at 20% 25%, rgba(45, 212, 191, 0.28), transparent 45%),
+        radial-gradient(circle at 80% 75%, rgba(56, 189, 248, 0.22), transparent 50%),
+        linear-gradient(135deg, #0e1d1f 0%, #193033 100%);
+    }
+
+    body[data-theme="rose"] {
+      background:
+        radial-gradient(circle at 20% 20%, rgba(244, 114, 182, 0.28), transparent 45%),
+        radial-gradient(circle at 80% 78%, rgba(251, 146, 60, 0.2), transparent 48%),
+        linear-gradient(135deg, #f5e1e9 0%, #fbeef2 100%);
+    }
+
+    #top-bar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 44px;
+      z-index: 9000;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 12px;
+      background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 78%, transparent);
+      border-bottom: 1px solid var(--SmartThemeBorderColor);
+      backdrop-filter: blur(12px);
+      font-size: 12px;
+      box-sizing: border-box;
+    }
+
+    .top-bar-left { display: flex; align-items: center; gap: 8px; opacity: 0.85; }
+    .theme-pills { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+    .theme-btn {
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--SmartThemeBorderColor);
+      background: color-mix(in srgb, var(--SmartThemeBodyColor) 8%, transparent);
+      color: var(--SmartThemeBodyColor);
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .theme-btn.is-active {
+      border-color: var(--SmartThemeQuoteColor);
+      background: color-mix(in srgb, var(--SmartThemeQuoteColor) 22%, transparent);
+      font-weight: 700;
+    }
+
+    .mock-chat {
+      position: fixed;
+      inset: 54px 16px 16px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      opacity: 0.45;
+      pointer-events: none;
+    }
+    .mock-msg {
+      width: min(680px, 100%);
+      padding: 14px 18px;
+      border-radius: 14px;
+      background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 55%, transparent);
+      border: 1px solid var(--SmartThemeBorderColor);
+      font-size: 13px;
+      line-height: 1.6;
+    }
+
+    .preview-toast {
+      position: fixed;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10002;
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 92%, transparent);
+      color: var(--SmartThemeBodyColor);
+      border: 1px solid var(--SmartThemeQuoteColor);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+      backdrop-filter: blur(12px);
+      font-size: 12px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+      white-space: nowrap;
+      max-width: 90vw;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    /* Local symbols keep the preview usable without an icon CDN. */
+    .fa-solid { font: 16px/1 Arial, sans-serif; }
+    .fa-cat::before { content: 'ฅ'; font-weight: bold; }
+    .fa-rotate::before { content: '↻'; }
+    .fa-xmark::before { content: '×'; }
+    .fa-chevron-left::before { content: '‹'; }
+    .fa-chevron-right::before { content: '›'; }
+    .fa-fire::before { content: '✦'; }
+    .fa-magnifying-glass::before { content: '⌕'; }
+    .fa-arrow-up-right-from-square::before { content: '↗'; }
+    .fa-pen-to-square::before { content: '✎'; }
+    .fa-eye::before { content: '◎'; }
+    @media (max-width: 535px) { .top-bar-left { display:none; } }
+    .preview-toast.show { opacity: 1; }
+  </style>
+</head>
+<body data-theme="dark">
+  <div id="top-bar">
+    <div class="top-bar-left">
+      <i class="fa-solid fa-cat"></i>
+      <span>模拟酒馆顶栏（小窗绝不顶出顶部）</span>
+    </div>
+    <div class="theme-pills">
+      <button class="theme-btn is-active" data-set-theme="dark">深空</button>
+      <button class="theme-btn" data-set-theme="light">浅霜</button>
+      <button class="theme-btn" data-set-theme="celadon">雾墨青</button>
+      <button class="theme-btn" data-set-theme="rose">蔷薇浅</button>
+      <button class="theme-btn" id="reopen-btn" style="display:none;">重新打开</button>
+    </div>
+  </div>
+
+  <div class="mock-chat">
+    <div class="mock-msg"><b>#41楼 · 你</b><br/>点「换咪」挑一只像素猫，拖动可以转到背面。也可以导入自己的图片，看看它怎样从像素粒子拼起来。</div>
+    <div class="mock-msg"><b>#42楼 · 沉渊</b><br/>试着点右耳把那个 11.4k 的世界书关掉，再返回看像素咪——表情会从冒汗变成放松下来！</div>
+  </div>
+
+  <div class="preview-toast" id="preview-toast"></div>
+
+  <script src="./src/catFigurine.js"></script>
+  <script>
+    const { buildCatFigurineHTML, bindCatFigurineInteractions } = globalThis.STTokenLensCat;
+    const CATEGORY_META = {
+      preset: { id: 'preset', label: '预设条目', short: '预设', color: '#818cf8', icon: 'fa-sliders' },
+      worldinfo: { id: 'worldinfo', label: '世界书', short: '世界书', color: '#38bdf8', icon: 'fa-book-atlas' },
+      injection: { id: 'injection', label: '脚本/扩展注入', short: '注入', color: '#f59e0b', icon: 'fa-plug' },
+      character: { id: 'character', label: '角色卡/人设', short: '角色', color: '#ec4899', icon: 'fa-id-card' },
+      history: { id: 'history', label: '聊天记录', short: '聊天', color: '#34d399', icon: 'fa-comments' },
+    };
+    const ALL_CARD_META = { id: 'all', label: '全部大户总榜', short: '总榜', color: '#a78bfa', icon: 'fa-fire' };
+
+    const MOCK_ITEMS = [
+      { uid: 'wi:主世界观:14', category: 'worldinfo', title: '全大陆势力与历史年表（完整版）', subtitle: '主世界观百科 · #14 · 常驻(蓝灯)', enabled: true, tokens: 11420, editable: true, toggleable: true, jumpable: true, rawContent: '【第一纪元至第四纪元完整编年史】\n北境七城邦、南境议会、深渊教廷历代大事记……\n（试着关掉它再返回看像素咪的表情变化！）' },
+      { uid: 'wi:角色关系:28', category: 'worldinfo', title: '全员好感与暗线触发器（12名NPC）', subtitle: '角色关系网 · #28 · 本次触发(绿灯)', enabled: true, tokens: 4910, editable: true, toggleable: true, jumpable: true, rawContent: '关键词「雨夜」触发了 12 位 NPC 的完整档案，其中 10 位当前未出场……' },
+      { uid: 'preset:writing_v4', category: 'preset', title: '文风与长篇叙事精细控制规则 v4.2', subtitle: '克制精调预设 · system · 相对位置', enabled: true, tokens: 8650, editable: true, toggleable: true, jumpable: true, rawContent: '[Writing Style Guidelines]\n1. 严格禁止总结性收尾...\n2. 附带 40 条正反例对比示范...' },
+      { uid: 'preset:cot', category: 'preset', title: '深度思考链 (CoT) 导演模板', subtitle: '克制精调预设 · system · @D0', enabled: true, tokens: 3480, editable: true, toggleable: true, jumpable: true, rawContent: '<thinking_protocol>\nStep 1: 核对时间线与人物位置...\n</thinking_protocol>' },
+      { uid: 'ext:th_status', category: 'injection', title: '酒馆助手 · 状态栏 Schema 注入', subtitle: 'tavern_helper_statusbar · @D1', enabled: true, tokens: 6840, editable: true, toggleable: true, jumpable: true, rawContent: '<status_bar_instruction>\n每轮输出完整 JSON + HTML 状态栏，含 18 个面板……\n</status_bar_instruction>' },
+      { uid: 'dyn:15', category: 'injection', title: '动态脚本注入 #15（记忆自动总结合集）', subtitle: 'CHAT_COMPLETION_PROMPT_READY 运行时注入', enabled: true, tokens: 3190, editable: false, toggleable: false, jumpable: true, rawContent: '[记忆自动总结插件] 第1-35楼逐楼详细摘要……' },
+      { uid: 'ext:an', category: 'injection', title: '作者注释 (Author\'s Note)', subtitle: '2_floating_prompt · @D4', enabled: true, tokens: 780, editable: true, toggleable: true, jumpable: true, rawContent: '[当前章节基调：克制、悬疑、细雨微冷]' },
+      { uid: 'th:sb1', category: 'injection', title: '酒馆助手脚本 · 状态栏自动注入器', subtitle: '全局脚本 · 含提示词注入代码', enabled: true, tokens: 0, isAuxiliary: true, editable: false, toggleable: true, jumpable: true, rawContent: '' },
+      { uid: 'hist:39', category: 'history', title: '#39楼 · 沉渊 [含HTML/状态栏]', subtitle: '雨夜回廊对话…… <div class="status-panel-v15">...', enabled: true, tokens: 5320, editable: false, toggleable: true, jumpable: true, rawContent: '他抬眼看向你……\n<div class="status-panel-v15"><style>/* 4000t 重复样式 */</style></div>' },
+      { uid: 'hist:__rest__', category: 'history', title: '其余 38 条较短消息汇总', subtitle: '共 39 条可见楼层', enabled: true, tokens: 5400, editable: false, toggleable: false, jumpable: false, rawContent: '' },
+      { uid: 'char:desc', category: 'character', title: '沉渊 · 角色描述 (Description)', subtitle: '角色卡字段 · description', enabled: true, tokens: 2640, editable: true, toggleable: false, jumpable: true, rawContent: '姓名：沉渊\n身份：旧城钟楼守夜人……' },
+      { uid: 'char:ex', category: 'character', title: '沉渊 · 示例对话 (Example)', subtitle: '角色卡字段 · mes_example', enabled: true, tokens: 1890, editable: true, toggleable: false, jumpable: true, rawContent: '<START>\n{{user}}: 你一直在这里等吗？\n{{char}}: 钟摆停之前……' },
+      { uid: 'wi:old:99', category: 'worldinfo', title: '旧版战斗数值公式（已关闭）', subtitle: '主世界观百科 · #99 · 已关闭', enabled: false, tokens: 2150, editable: true, toggleable: true, jumpable: true, rawContent: '旧版伤害计算公式……' },
+    ];
+
+    const state = {
+      mode: 'snapshot',
+      maxContext: 64000,
+      items: JSON.parse(JSON.stringify(MOCK_ITEMS)),
+      baselineTotal: null,
+      view: 'overview',
+      detailCategory: 'all',
+      search: '',
+      heavyOnly: false,
+      includeDisabled: false,
+      expandedUid: null,
+      drafts: new Map(),
+      geom: null,
+      cleanupFigurine: null,
+    };
+
+    const fmtNum = (n) => Number(n || 0).toLocaleString('en-US');
+    const fmtShort = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+    const esc = (s) => String(s ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const t = document.getElementById('preview-toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+    }
+
+    function getViewport() {
+      const vv = window.visualViewport;
+      const width = Math.round(vv?.width || window.innerWidth);
+      const height = Math.round(vv?.height || window.innerHeight);
+      const bar = document.getElementById('top-bar');
+      const safeTop = Math.max((bar ? Math.round(bar.getBoundingClientRect().bottom) : 0) + 8, 52);
+      return { width, height, safeTop, safeBottom: 12, safeSide: 8 };
+    }
+
+    function applyGeometry(win) {
+      const vp = getViewport();
+      if (!state.geom) {
+        const isMobile = vp.width <= 640;
+        const w = isMobile ? Math.min(390, vp.width - 16) : 416;
+        const h = isMobile ? Math.min(500, vp.height - vp.safeTop - 24) : 545;
+        state.geom = {
+          width: w, height: h,
+          left: Math.round((vp.width - w) / 2),
+          top: Math.round(vp.safeTop + Math.max(8, (vp.height - vp.safeTop - vp.safeBottom - h) * 0.35)),
+        };
+      }
+      const maxW = Math.max(300, vp.width - vp.safeSide * 2);
+      const maxH = Math.max(350, vp.height - vp.safeTop - vp.safeBottom);
+      const width = Math.min(maxW, Math.max(300, Math.round(state.geom.width)));
+      const height = Math.min(maxH, Math.max(360, Math.round(state.geom.height)));
+      const left = Math.min(Math.max(vp.safeSide, vp.width - width - vp.safeSide), Math.max(vp.safeSide, Math.round(state.geom.left)));
+      const top = Math.min(Math.max(vp.safeTop, vp.height - height - vp.safeBottom), Math.max(vp.safeTop, Math.round(state.geom.top)));
+      state.geom = { width, height, left, top };
+      win.style.width = `${width}px`;
+      win.style.height = `${height}px`;
+      win.style.left = `${left}px`;
+      win.style.top = `${top}px`;
+    }
+
+    function calcTotals() {
+      const totals = { preset: 0, worldinfo: 0, injection: 0, character: 0, history: 0 };
+      for (const i of state.items) if (i.enabled && !i.isAuxiliary) totals[i.category] += i.tokens;
+      const total = Object.values(totals).reduce((a, b) => a + b, 0);
+      if (state.baselineTotal === null) state.baselineTotal = total;
+      return { totals, total };
+    }
+
+    function enterCat(catId) {
+      state.detailCategory = catId;
+      state.view = 'detail';
+      state.expandedUid = null;
+      render();
+    }
+
+    function mountWindow() {
+      document.getElementById('st-tokenlens-window')?.remove();
+      const win = document.createElement('div');
+      win.id = 'st-tokenlens-window';
+      win.className = 'tl-window';
+      win.innerHTML = `
+        <div class="tl-header" data-tl="drag-handle" title="按住顶部可拖动位置">
+          <div class="tl-header-left">
+            <i class="fa-solid fa-cat tl-logo-icon"></i>
+            <span class="tl-title">Token 透视镜</span>
+            <button type="button" class="tl-mode-pill" data-tl="mode-pill"></button>
+          </div>
+          <div class="tl-header-actions">
+            <button type="button" class="tl-icon-btn" data-tl="refresh" title="刷新"><i class="fa-solid fa-rotate"></i></button>
+            <button type="button" class="tl-icon-btn" data-tl="close" title="关闭"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+        </div>
+        <div class="tl-budget-strip" data-tl="budget"></div>
+        <div class="tl-body">
+          <section class="tl-view tl-view-overview" data-tl="view-overview">
+            <div class="tl-cat-stage" data-tl="cat-stage"></div>
+            <div class="tl-overview-footer" data-tl="overview-footer"></div>
+          </section>
+          <section class="tl-view tl-view-detail" data-tl="view-detail">
+            <div class="tl-detail-top">
+              <div class="tl-detail-bar">
+                <button type="button" class="tl-back-btn" data-tl="back-btn"><i class="fa-solid fa-chevron-left"></i><span>返回总览</span></button>
+                <div class="tl-detail-heading" data-tl="detail-heading"></div>
+              </div>
+              <div class="tl-detail-filter-row">
+                <div class="tl-search-wrap"><i class="fa-solid fa-magnifying-glass"></i><input type="search" class="tl-search" data-tl="search" placeholder="搜标题、世界书、正文…" /></div>
+                <button type="button" class="tl-mini-toggle" data-tl="heavy-btn">大户</button>
+                <button type="button" class="tl-mini-toggle" data-tl="disabled-btn">含已关</button>
+              </div>
+            </div>
+            <div class="tl-list" data-tl="list"></div>
+          </section>
+        </div>
+        <div class="tl-resize-handle" data-tl="resize-handle" title="拖动右下角调整大小"></div>
+      `;
+
+      win.querySelector('[data-tl="close"]').addEventListener('click', () => {
+        state.cleanupFigurine?.();
+        win.remove();
+        document.getElementById('reopen-btn').style.display = '';
+      });
+      win.querySelector('[data-tl="mode-pill"]').addEventListener('click', () => {
+        state.mode = state.mode === 'snapshot' ? 'live' : 'snapshot';
+        render();
+        showToast(state.mode === 'snapshot' ? '切回 #42楼 实发快照' : '切到 实时待发上下文');
+      });
+      win.querySelector('[data-tl="refresh"]').addEventListener('click', () => { render(); showToast('已刷新 Token 统计'); });
+      win.querySelector('[data-tl="back-btn"]').addEventListener('click', () => { state.view = 'overview'; render(); });
+      win.querySelector('[data-tl="search"]').addEventListener('input', (e) => { state.search = e.target.value; renderDetailList(); });
+      win.querySelector('[data-tl="heavy-btn"]').addEventListener('click', () => { state.heavyOnly = !state.heavyOnly; render(); });
+      win.querySelector('[data-tl="disabled-btn"]').addEventListener('click', () => { state.includeDisabled = !state.includeDisabled; render(); });
+
+      const header = win.querySelector('[data-tl="drag-handle"]');
+      header.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('button')) return;
+        e.preventDefault();
+        header.setPointerCapture(e.pointerId);
+        const sx = e.clientX, sy = e.clientY, sl = state.geom.left, st = state.geom.top;
+        win.classList.add('is-dragging');
+        const onMove = (ev) => { state.geom.left = sl + (ev.clientX - sx); state.geom.top = st + (ev.clientY - sy); applyGeometry(win); };
+        const onUp = () => { win.classList.remove('is-dragging'); header.removeEventListener('pointermove', onMove); header.removeEventListener('pointerup', onUp); };
+        header.addEventListener('pointermove', onMove);
+        header.addEventListener('pointerup', onUp);
+      });
+
+      const resizer = win.querySelector('[data-tl="resize-handle"]');
+      resizer.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        resizer.setPointerCapture(e.pointerId);
+        const sx = e.clientX, sy = e.clientY, sw = state.geom.width, sh = state.geom.height;
+        win.classList.add('is-resizing');
+        const onMove = (ev) => { state.geom.width = sw + (ev.clientX - sx); state.geom.height = sh + (ev.clientY - sy); applyGeometry(win); };
+        const onUp = () => { win.classList.remove('is-resizing'); resizer.removeEventListener('pointermove', onMove); resizer.removeEventListener('pointerup', onUp); };
+        resizer.addEventListener('pointermove', onMove);
+        resizer.addEventListener('pointerup', onUp);
+      });
+
+      document.body.appendChild(win);
+      document.getElementById('reopen-btn').style.display = 'none';
+      applyGeometry(win);
+      render();
+    }
+
+    function render() {
+      const win = document.getElementById('st-tokenlens-window');
+      if (!win) return;
+      const { totals, total } = calcTotals();
+
+      win.querySelector('[data-tl="mode-pill"]').textContent = state.mode === 'snapshot' ? '#42楼 实发' : '实时待发';
+
+      const pct = Math.min(100, (total / state.maxContext) * 100);
+      const health = pct >= 90 ? 'tl-danger' : pct >= 75 ? 'tl-warn' : 'tl-ok';
+      const saved = state.baselineTotal - total;
+
+      win.querySelector('[data-tl="budget"]').innerHTML = `
+        <div class="tl-budget-row">
+          <div class="tl-total-left">
+            <span class="tl-total-num ${health}">${fmtNum(total)}</span>
+            <span class="tl-ctx-ratio">/ ${fmtNum(state.maxContext)} (${pct.toFixed(1)}%)</span>
+          </div>
+          ${saved !== 0 ? `<span class="tl-delta-pill ${saved > 0 ? 'is-saved' : 'is-added'}">${saved > 0 ? `已省 -${fmtShort(saved)}` : `+${fmtShort(-saved)}`}</span>` : ''}
+        </div>
+        <div class="tl-ctx-track"><div class="tl-ctx-fill ${health}" style="width:${pct.toFixed(1)}%"></div></div>
+      `;
+
+      win.querySelector('[data-tl="view-overview"]').classList.toggle('is-hidden', state.view === 'detail');
+      win.querySelector('[data-tl="view-detail"]').classList.toggle('is-active', state.view === 'detail');
+      win.querySelector('[data-tl="heavy-btn"]').classList.toggle('is-active', state.heavyOnly);
+      win.querySelector('[data-tl="disabled-btn"]').classList.toggle('is-active', state.includeDisabled);
+
+      state.cleanupFigurine?.();
+      state.cleanupFigurine = null;
+      if (state.view === 'overview') {
+        const stage = win.querySelector('[data-tl="cat-stage"]');
+        stage.innerHTML = buildCatFigurineHTML({ totals, totalTokens: total, maxContext: state.maxContext, categoryMeta: CATEGORY_META });
+        state.cleanupFigurine = bindCatFigurineInteractions(stage, enterCat);
+      }
+
+      const denom = Math.max(1, total);
+      const cats = Object.values(CATEGORY_META);
+      const heaviest = [...state.items].filter(i => i.enabled && !i.isAuxiliary && i.tokens > 0).sort((a, b) => b.tokens - a.tokens)[0];
+      const footer = win.querySelector('[data-tl="overview-footer"]');
+      footer.innerHTML = `
+        <div class="tl-stacked-bar">
+          ${cats.map(c => {
+            const w = ((totals[c.id] || 0) / denom) * 100;
+            return w > 0 ? `<div class="tl-bar-seg" data-jcat="${c.id}" style="width:${w.toFixed(2)}%;background:${c.color}" title="${c.label}"></div>` : '';
+          }).join('')}
+        </div>
+        <button type="button" class="tl-all-btn" data-open-all>
+          <div class="tl-all-btn-left">
+            <i class="fa-solid fa-fire" style="color:#f59e0b"></i>
+            <strong>全部大户总榜</strong>
+            ${heaviest ? `<span class="tl-all-btn-top">Top1: ${esc(heaviest.title)} (${fmtShort(heaviest.tokens)})</span>` : ''}
+          </div>
+          <i class="fa-solid fa-chevron-right" style="opacity:.6"></i>
+        </button>
+      `;
+      footer.querySelectorAll('[data-jcat]').forEach(s => s.addEventListener('click', () => enterCat(s.dataset.jcat)));
+      footer.querySelector('[data-open-all]').addEventListener('click', () => enterCat('all'));
+
+      if (state.view === 'detail') {
+        const meta = state.detailCategory === 'all' ? ALL_CARD_META : CATEGORY_META[state.detailCategory];
+        const sub = state.detailCategory === 'all' ? total : (totals[state.detailCategory] || 0);
+        win.querySelector('[data-tl="detail-heading"]').innerHTML = `<span class="tl-cat-dot" style="background:${meta.color}"></span><span>${meta.label}</span><span class="tl-ctx-ratio">${fmtNum(sub)} t</span>`;
+        renderDetailList();
+      }
+    }
+
+    function renderDetailList() {
+      const win = document.getElementById('st-tokenlens-window');
+      if (!win) return;
+      const { total } = calcTotals();
+      const q = state.search.trim().toLowerCase();
+      const items = state.items.filter(i => {
+        if (!state.includeDisabled && !i.enabled) return false;
+        if (state.detailCategory !== 'all' && i.category !== state.detailCategory) return false;
+        if (state.heavyOnly && (i.isAuxiliary || i.tokens < 500)) return false;
+        if (q && !`${i.title}\n${i.subtitle}\n${i.rawContent}`.toLowerCase().includes(q)) return false;
+        return true;
+      }).sort((a, b) => (Boolean(a.isAuxiliary) !== Boolean(b.isAuxiliary) ? (a.isAuxiliary ? 1 : -1) : b.tokens - a.tokens));
+
+      const listEl = win.querySelector('[data-tl="list"]');
+      if (!items.length) {
+        listEl.innerHTML = '<div class="tl-empty">没有符合条件的条目</div>';
+        return;
+      }
+
+      const denom = Math.max(1, total);
+      listEl.innerHTML = items.map(item => {
+        const cat = CATEGORY_META[item.category];
+        const isExp = state.expandedUid === item.uid;
+        const draft = state.drafts.has(item.uid) ? state.drafts.get(item.uid) : item.rawContent;
+        return `
+          <div class="tl-card ${item.enabled ? '' : 'is-disabled'}">
+            <div class="tl-card-main">
+              <div class="tl-card-info">
+                <div class="tl-card-title-row"><span class="tl-cat-dot" style="background:${cat.color}"></span><span class="tl-card-title">${esc(item.title)}</span></div>
+                <div class="tl-card-sub">${esc(item.subtitle)}</div>
+              </div>
+              <div class="tl-card-right">
+                ${item.isAuxiliary ? '<div class="tl-item-tokens"><span class="tl-aux-tag">脚本</span></div>' : `<div class="tl-item-tokens"><strong>${fmtShort(item.tokens)}</strong><small>${((item.tokens / denom) * 100).toFixed(1)}%</small></div>`}
+                <div class="tl-card-actions">
+                  ${item.toggleable ? `<label class="tl-switch"><input type="checkbox" data-tog="${esc(item.uid)}" ${item.enabled ? 'checked' : ''} /><span class="tl-slider"></span></label>` : ''}
+                  ${(item.editable || item.rawContent) ? `<button type="button" class="tl-icon-btn ${isExp ? 'is-active' : ''}" data-exp="${esc(item.uid)}"><i class="fa-solid ${item.editable ? 'fa-pen-to-square' : 'fa-eye'}"></i></button>` : ''}
+                  ${item.jumpable ? `<button type="button" class="tl-icon-btn" data-jmp="${esc(item.uid)}"><i class="fa-solid fa-arrow-up-right-from-square"></i></button>` : ''}
+                </div>
+              </div>
+            </div>
+            ${isExp ? `
+              <div class="tl-editor">
+                <textarea class="tl-textarea" data-ta="${esc(item.uid)}" ${item.editable ? '' : 'readonly'} rows="4">${esc(draft)}</textarea>
+                <div class="tl-editor-bar">
+                  <span class="tl-editor-stat" data-st="${esc(item.uid)}">原占 ${fmtNum(item.tokens)} t · ${draft.length} 字</span>
+                  <div class="tl-editor-actions">
+                    <button type="button" class="tl-btn" data-cp="${esc(item.uid)}">复制</button>
+                    ${item.editable ? `<button type="button" class="tl-btn tl-btn-primary" data-sv="${esc(item.uid)}">保存</button>` : ''}
+                  </div>
+                </div>
+              </div>` : ''}
+          </div>
+        `;
+      }).join('');
+
+      const byUid = new Map(state.items.map(i => [i.uid, i]));
+      listEl.querySelectorAll('[data-tog]').forEach(el => el.addEventListener('change', () => {
+        const item = byUid.get(el.dataset.tog);
+        item.enabled = el.checked;
+        if (!item.enabled) state.includeDisabled = true;
+        render();
+        showToast(`「${item.title}」已${item.enabled ? '开启' : '关闭'}`);
+      }));
+      listEl.querySelectorAll('[data-exp]').forEach(el => el.addEventListener('click', () => {
+        state.expandedUid = state.expandedUid === el.dataset.exp ? null : el.dataset.exp;
+        renderDetailList();
+      }));
+      listEl.querySelectorAll('[data-jmp]').forEach(el => el.addEventListener('click', () => {
+        const item = byUid.get(el.dataset.jmp);
+        showToast(`已跳转到原生位置并高亮 → ${item.title}`);
+      }));
+      listEl.querySelectorAll('[data-ta]').forEach(ta => ta.addEventListener('input', () => {
+        const item = byUid.get(ta.dataset.ta);
+        state.drafts.set(item.uid, ta.value);
+        const est = Math.max(0, Math.round(item.tokens * (ta.value.length / Math.max(1, item.rawContent.length))));
+        const diff = est - item.tokens;
+        const st = listEl.querySelector(`[data-st="${CSS.escape(item.uid)}"]`);
+        if (st) st.textContent = `约 ${fmtNum(est)} t（${diff <= 0 ? `省 ${fmtNum(-diff)} t` : `+${fmtNum(diff)} t`}）`;
+      }));
+      listEl.querySelectorAll('[data-sv]').forEach(btn => btn.addEventListener('click', () => {
+        const item = byUid.get(btn.dataset.sv);
+        const d = state.drafts.get(item.uid);
+        if (d !== undefined) {
+          item.tokens = Math.max(0, Math.round(item.tokens * (d.length / Math.max(1, item.rawContent.length))));
+          item.rawContent = d;
+          state.drafts.delete(item.uid);
+        }
+        render();
+        showToast(`已保存「${item.title}」`);
+      }));
+      listEl.querySelectorAll('[data-cp]').forEach(btn => btn.addEventListener('click', () => {
+        const item = byUid.get(btn.dataset.cp);
+        navigator.clipboard?.writeText(state.drafts.get(item.uid) ?? item.rawContent ?? '');
+        showToast('已复制');
+      }));
+    }
+
+    document.querySelectorAll('[data-set-theme]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.body.dataset.theme = btn.dataset.setTheme;
+        document.querySelectorAll('[data-set-theme]').forEach(b => b.classList.toggle('is-active', b === btn));
+      });
+    });
+    document.getElementById('reopen-btn').addEventListener('click', mountWindow);
+    window.addEventListener('resize', () => {
+      const win = document.getElementById('st-tokenlens-window');
+      if (win) applyGeometry(win);
+    });
+
+    mountWindow();
+  </script>
+</body>
+</html>

@@ -160,13 +160,16 @@ function renderStrippedDiffHtml(rawText, sentText, mode = 'diff') {
       continue;
     }
 
-    // Mismatch: try to re-sync `sent[si..]` inside `raw[ri..]` (pure deletion case)
+    // Mismatch: try to re-sync `sent[si..]` inside `raw[ri..]` (pure deletion case).
+    // Use long anchors (>= 12 chars) first so short coincidental substrings inside
+    // a deleted block never split a single removed block in half.
     let matchedRaw = -1;
     let matchedSent = si;
-    const tryLens = [24, 14, 8, 4];
+    const remSent = sent.length - si;
+    const tryLens = remSent >= 12 ? [36, 22, 12] : [remSent];
 
     for (const len of tryLens) {
-      if (si + len > sent.length) continue;
+      if (len <= 0 || si + len > sent.length) continue;
       const anchor = sent.slice(si, si + len);
       const idx = raw.indexOf(anchor, ri);
       if (idx !== -1) {
@@ -175,19 +178,13 @@ function renderStrippedDiffHtml(rawText, sentText, mode = 'diff') {
       }
     }
 
-    // If tail of `sent` is shorter than 4 chars, try exact remaining tail
-    if (matchedRaw === -1 && sent.length - si > 0 && sent.length - si < 4) {
-      const idx = raw.indexOf(sent.slice(si), ri);
-      if (idx !== -1) matchedRaw = idx;
-    }
-
     // Replacement case (regex replaced text with different text rather than empty string):
-    // scan ahead in `sent` for the next anchor that exists in `raw`.
+    // scan ahead in `sent` for the next >=14-char anchor that exists in `raw`.
     if (matchedRaw === -1) {
       const maxScan = Math.min(sent.length, si + 400);
       outer: for (let sTry = si + 1; sTry < maxScan; sTry++) {
-        const len = Math.min(12, sent.length - sTry);
-        if (len < 4) break;
+        const len = Math.min(16, sent.length - sTry);
+        if (len < 8) break;
         const anchor = sent.slice(sTry, sTry + len);
         const idx = raw.indexOf(anchor, ri);
         if (idx !== -1 && idx - ri < 20000) {
@@ -231,29 +228,22 @@ function renderStrippedDiffHtml(rawText, sentText, mode = 'diff') {
 
   if (!merged.length) return '<span class="tl-diff-ctx">（仅移除了多余空白换行，正文无变化）</span>';
 
-  const CTX = 55;
-  const out = [];
-  let cursor = 0;
-  for (let i = 0; i < Math.min(merged.length, 20); i++) {
-    const [s, e] = merged[i];
-    if (s > cursor) {
-      const gap = raw.slice(cursor, s);
-      if (i === 0 && gap.length > CTX) {
-        out.push(`<span class="tl-diff-ellipsis">…前略 ${gap.length - CTX} 字…\n</span>${esc(gap.slice(-CTX))}`);
-      } else if (gap.length > CTX * 2 + 12) {
-        out.push(`${esc(gap.slice(0, CTX))}<span class="tl-diff-ellipsis">\n…保留 ${gap.length - CTX * 2} 字…\n</span>${esc(gap.slice(-CTX))}`);
-      } else {
-        out.push(esc(gap));
-      }
-    }
-    out.push(`<mark class="tl-diff-del">${esc(truncateMiddle(raw.slice(s, e), 260))}</mark>`);
-    cursor = e;
-  }
-  if (cursor < raw.length) {
-    const tail = raw.slice(cursor);
-    out.push(tail.length > CTX ? `${esc(tail.slice(0, CTX))}<span class="tl-diff-ellipsis">\n…后略 ${tail.length - CTX} 字…</span>` : esc(tail));
-  }
-  return out.join('');
+  // Render each removed segment as a crisp, self-contained chunk so nothing
+  // gets visually clipped into a stray red sliver at the scroll edge.
+  const CTX = 28;
+  return merged.slice(0, 16).map(([s, e], idx) => {
+    const chunk = raw.slice(s, e).trim();
+    const before = s > 0 ? raw.slice(Math.max(0, s - CTX), s).replace(/\s+/g, ' ').trimStart() : '';
+    const after = e < raw.length ? raw.slice(e, Math.min(raw.length, e + CTX)).replace(/\s+/g, ' ').trimEnd() : '';
+    return `
+      <div class="tl-diff-chunk">
+        <div class="tl-diff-chunk-meta">第 ${idx + 1} 处被拦截 · ${fmtNum(chunk.length)} 字</div>
+        ${before ? `<span class="tl-diff-ctx">…${esc(before)}</span>` : ''}
+        <mark class="tl-diff-del">${esc(truncateMiddle(chunk, 240))}</mark>
+        ${after ? `<span class="tl-diff-ctx">${esc(after)}…</span>` : ''}
+      </div>
+    `;
+  }).join('') + (merged.length > 16 ? `<div class="tl-diff-ellipsis">…其余还有 ${merged.length - 16} 处被拦截片段</div>` : '');
 }
 
 export class TokenLensUI {
@@ -781,6 +771,11 @@ export class TokenLensUI {
       const injLeakBadge = item.meta?.leaks?.length
         ? `<span class="tl-leak-inline-tag" title="该扩展注入仍含未排除标签">含残留标签 ${fmtShort(item.meta.leaks.reduce((s, l) => s + l.tokens, 0))}t</span>`
         : '';
+      const matchedRegexChips = item.subType === 'chat_message' && item.meta?.matchedRegexes?.length
+        ? `<div class="tl-rx-chip-row">${item.meta.matchedRegexes.slice(0, 3).map(rx =>
+            `<button type="button" class="tl-rx-chip" data-tl-jump-rx-id="${esc(rx.id)}" data-tl-jump-rx-name="${esc(rx.name)}" title="点击跳转到正则「${esc(rx.name)}」（${rx.scope} · 命中 ${rx.matchCount} 处，删约 ${fmtNum(rx.removedChars)} 字）"><i class="fa-solid fa-wand-sparkles"></i><span>${esc(rx.name)}</span></button>`,
+          ).join('')}${item.meta.matchedRegexes.length > 3 ? `<span class="tl-rx-more">+${item.meta.matchedRegexes.length - 3}</span>` : ''}</div>`
+        : '';
       const editorBody = showFloorDiff
         ? `<div class="tl-diff-box">${renderStrippedDiffHtml(item.meta.originalRaw, item.rawContent, 'diff')}</div>`
         : `<textarea class="tl-textarea" data-tl-textarea="${esc(item.uid)}" ${item.editable ? '' : 'readonly'} rows="5">${esc(draftVal)}</textarea>`;
@@ -811,6 +806,7 @@ export class TokenLensUI {
                 ${injLeakBadge}
               </div>
               <div class="tl-card-sub" title="${esc(item.subtitle)}">${esc(item.subtitle)}</div>
+              ${matchedRegexChips}
             </div>
             <div class="tl-card-right">
               ${item.isAuxiliary
@@ -863,6 +859,11 @@ export class TokenLensUI {
             #${s.mesId}楼 (-${fmtShort(s.savedTokens)})
           </button>
         `).join('');
+        const sampleRegexRow = sample.matchedRegexes?.length
+          ? `<div class="tl-rx-chip-row tl-rx-drawer-row"><span class="tl-rx-label">本楼触发正则 (${sample.matchedRegexes.length})：</span>${sample.matchedRegexes.map(rx =>
+              `<button type="button" class="tl-rx-chip" data-tl-jump-rx-id="${esc(rx.id)}" data-tl-jump-rx-name="${esc(rx.name)}" title="点击跳转到「${esc(rx.name)}」（${rx.scope} · 命中 ${rx.matchCount} 处，删约 ${fmtNum(rx.removedChars)} 字）"><i class="fa-solid fa-wand-sparkles"></i><span>${esc(rx.name)}</span></button>`,
+            ).join('')}</div>`
+          : '';
         parts.push(`
           <div class="tl-preview-drawer">
             <div class="tl-preview-bar">
@@ -872,6 +873,7 @@ export class TokenLensUI {
                 <button type="button" class="tl-seg-tab ${this.state.filteredMode === 'after' ? 'is-active' : ''}" data-tl-filtered-mode="after">实发干净文</button>
               </div>
             </div>
+            ${sampleRegexRow}
             <div class="tl-diff-box">${renderStrippedDiffHtml(sample.rawText, sample.sentText, this.state.filteredMode)}</div>
             <div class="tl-preview-foot">
               <span>#${sample.mesId}楼 · 原文 ${fmtNum(sample.rawTokens)} t → 实发 <strong>${fmtNum(sample.sentTokens)} t</strong>（已省 -${fmtNum(sample.savedTokens)} t）</span>
@@ -1018,6 +1020,15 @@ export class TokenLensUI {
       btn.addEventListener('click', () => {
         const target = this.state.lastCreatedRegex || {};
         void jumpToRegexPanel({ scriptId: target.id, scriptName: target.scriptName }, () => this.close());
+      });
+    });
+    listEl.querySelectorAll('[data-tl-jump-rx-name]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void jumpToRegexPanel(
+          { scriptId: btn.dataset.tlJumpRxId || '', scriptName: btn.dataset.tlJumpRxName || '' },
+          () => this.close(),
+        );
       });
     });
 

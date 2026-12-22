@@ -738,6 +738,80 @@ function applyPromptRegex(mods, text, isUser, depth) {
   }
 }
 
+function compileSTRegex(findRegex) {
+  const raw = String(findRegex || '');
+  if (!raw) return null;
+  const m = raw.match(/^\/([\s\S]+)\/([gimsuy]*)$/);
+  try {
+    if (m) return new RegExp(m[1], m[2]);
+    return new RegExp(raw, 'g');
+  } catch {
+    return null;
+  }
+}
+
+function getActivePromptRegexScripts() {
+  const ctx = getSTContext();
+  const out = [];
+  const pushList = (arr, scope) => {
+    if (!Array.isArray(arr)) return;
+    for (const s of arr) {
+      if (!s || s.disabled || !s.promptOnly || s.markdownOnly) continue;
+      const re = compileSTRegex(s.findRegex);
+      if (!re) continue;
+      out.push({
+        id: String(s.id || ''),
+        name: s.scriptName || '未命名正则',
+        scope,
+        placement: Array.isArray(s.placement) ? s.placement : [1, 2],
+        minDepth: s.minDepth !== null && s.minDepth !== undefined && s.minDepth !== '' ? Number(s.minDepth) : null,
+        maxDepth: s.maxDepth !== null && s.maxDepth !== undefined && s.maxDepth !== '' ? Number(s.maxDepth) : null,
+        replaceString: String(s.replaceString ?? ''),
+        re,
+      });
+    }
+  };
+  pushList(ctx?.extensionSettings?.regex, '全局');
+  const char = ctx?.characters?.[ctx?.characterId];
+  pushList(char?.data?.extensions?.regex_scripts, '角色');
+  try {
+    const presetObj = ctx?.getPresetManager?.('openai')?.getSelectedPreset?.();
+    pushList(presetObj?.extensions?.regex_scripts, '预设');
+  } catch { /* ignore */ }
+  return out;
+}
+
+function traceMatchedRegexes(rawText, isUser, depth, activeScripts) {
+  if (!rawText || !activeScripts.length) return [];
+  const placementCode = isUser ? 1 : 2;
+  const matched = [];
+  let current = rawText;
+
+  for (const s of activeScripts) {
+    if (!s.placement.includes(placementCode)) continue;
+    if (s.minDepth !== null && depth < s.minDepth) continue;
+    if (s.maxDepth !== null && depth > s.maxDepth) continue;
+    try {
+      const flags = s.re.flags.includes('g') ? s.re.flags : `${s.re.flags}g`;
+      const re = new RegExp(s.re.source, flags);
+      const hits = current.match(re);
+      if (!hits || !hits.length) continue;
+      const next = current.replace(s.re, s.replaceString);
+      if (next === current) continue;
+      const deltaChars = Math.max(0, current.length - next.length);
+      matched.push({
+        id: s.id,
+        name: s.name,
+        scope: s.scope,
+        matchCount: hits.length,
+        removedChars: deltaChars,
+      });
+      current = next;
+    } catch { /* ignore */ }
+  }
+  return matched;
+}
+
 function findSuspiciousPromptRegexes() {
   const ctx = getSTContext();
   const list = [];
@@ -779,6 +853,7 @@ async function collectHistoryItems(mods, targetMesId = null) {
     ? Math.min(chat.length - 1, Number(targetMesId))
     : chat.length - 1;
 
+  const activePromptRegexes = getActivePromptRegexScripts();
   const visibleMessages = [];
   for (let i = 0; i <= maxIdx; i++) {
     const m = chat[i];
@@ -786,13 +861,19 @@ async function collectHistoryItems(mods, targetMesId = null) {
     const rawText = String(m.mes || '');
     if (!rawText.trim()) continue;
     const depth = maxIdx - i;
-    const sentText = applyPromptRegex(mods, rawText, Boolean(m.is_user), depth);
+    const isUser = Boolean(m.is_user);
+    const sentText = applyPromptRegex(mods, rawText, isUser, depth);
+    const wasFiltered = sentText !== rawText;
+    const matchedRegexes = wasFiltered
+      ? traceMatchedRegexes(rawText, isUser, depth, activePromptRegexes)
+      : [];
     visibleMessages.push({
       mesId: i,
       msg: m,
       rawText,
       sentText,
-      wasFiltered: sentText !== rawText,
+      wasFiltered,
+      matchedRegexes,
     });
   }
 
@@ -879,6 +960,7 @@ async function collectHistoryItems(mods, targetMesId = null) {
       rawTokens: v.rawTokens,
       sentTokens: v.tokens,
       savedTokens: v.savedTokens,
+      matchedRegexes: v.matchedRegexes || [],
     }));
 
   // Sort by actual sent tokens desc to highlight heaviest floors, keep top 25
@@ -913,6 +995,7 @@ async function collectHistoryItems(mods, targetMesId = null) {
         rawTokens: h.rawTokens,
         savedTokens: h.savedTokens,
         originalRaw: h.rawText,
+        matchedRegexes: h.matchedRegexes || [],
       },
     };
   });

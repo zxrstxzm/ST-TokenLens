@@ -475,6 +475,10 @@ async function collectInjectionItems(mods, snapshot, mutedMap, knownTextsSet) {
   ]);
 
   for (const key of allKeys) {
+    // Skip SillyTavern's internal World Info depth injection channels (`customDepthWI_*`, etc.)
+    // because those entries are already counted in the World Info category!
+    if (/^(customDepthWI_|WI_|worldInfo)/i.test(key)) continue;
+
     const liveEntry = (ctx?.extensionPrompts || mods.script?.extension_prompts || {})[key];
     const snapEntry = extPrompts?.[key];
     const mutedRecord = mutedMap?.[key];
@@ -1108,6 +1112,7 @@ async function auditInjectionLeaks(injectionItems) {
       item.meta = { ...(item.meta || {}), leaks: itemLeaks };
       findings.push({
         uid: item.uid,
+        extKey: item.meta?.extKey || '',
         title: item.title,
         leaks: itemLeaks,
         jumpable: Boolean(item.jumpable),

@@ -6,7 +6,7 @@
  */
 
 import { getSTContext, countTokensBatch } from './src/tokenizer.js';
-import { loadSTModules } from './src/collector.js';
+import { loadSTModules, LEAK_RULES } from './src/collector.js';
 import { TokenLensUI } from './src/ui.js';
 
 const MODULE_NAME = 'tokenlens';
@@ -60,13 +60,13 @@ function persistSnapshots() {
 function getPluginSettings() {
   const ctx = getSTContext();
   const extSettings = ctx?.extensionSettings;
-  if (!extSettings) return { mutedExtensions: {} };
+  if (!extSettings) return { mutedExtensions: {}, scrubbedExtensions: {}, mergedRules: [] };
   if (!extSettings[MODULE_NAME]) {
-    extSettings[MODULE_NAME] = { mutedExtensions: {} };
+    extSettings[MODULE_NAME] = { mutedExtensions: {}, scrubbedExtensions: {}, mergedRules: [] };
   }
-  if (!extSettings[MODULE_NAME].mutedExtensions) {
-    extSettings[MODULE_NAME].mutedExtensions = {};
-  }
+  if (!extSettings[MODULE_NAME].mutedExtensions) extSettings[MODULE_NAME].mutedExtensions = {};
+  if (!extSettings[MODULE_NAME].scrubbedExtensions) extSettings[MODULE_NAME].scrubbedExtensions = {};
+  if (!Array.isArray(extSettings[MODULE_NAME].mergedRules)) extSettings[MODULE_NAME].mergedRules = [];
   return extSettings[MODULE_NAME];
 }
 
@@ -83,25 +83,44 @@ function formatCompactTokens(n) {
 }
 
 /**
- * Re-apply muted extension prompts before generation so source extensions
- * don't silently re-inject while muted.
+ * Re-apply muted extension prompts AND auto-scrub dirty tags from opted-in
+ * extension prompts right before generation & right before prompt combination.
  */
-async function enforceMutedExtensions() {
+async function enforceExtensionGuards() {
   const settings = getPluginSettings();
   const muted = settings.mutedExtensions || {};
-  const keys = Object.keys(muted);
-  if (!keys.length) return;
+  const scrubbed = settings.scrubbedExtensions || {};
+  const mutedKeys = Object.keys(muted);
+  const scrubbedKeys = Object.keys(scrubbed);
+  if (!mutedKeys.length && !scrubbedKeys.length) return;
 
   const mods = await loadSTModules();
   const ctx = getSTContext();
   const setExt = ctx?.setExtensionPrompt || mods.script?.setExtensionPrompt;
+  const extPrompts = ctx?.extensionPrompts || mods.script?.extension_prompts || {};
   if (typeof setExt !== 'function') return;
 
-  for (const key of keys) {
+  for (const key of mutedKeys) {
     const rec = muted[key];
     if (rec?.muted) {
       try {
         setExt(key, '', rec.position ?? 1, rec.depth ?? 4, Boolean(rec.scan), rec.role ?? 0);
+      } catch { /* ignore */ }
+    }
+  }
+
+  for (const key of scrubbedKeys) {
+    if (!scrubbed[key] || muted[key]?.muted) continue;
+    const live = extPrompts[key];
+    if (!live || !live.value) continue;
+    let cleaned = String(live.value);
+    for (const rule of LEAK_RULES) {
+      cleaned = cleaned.replace(rule.testRe, '');
+    }
+    cleaned = cleaned.replace(/\n{3,}/g, '\n\n');
+    if (cleaned !== live.value) {
+      try {
+        setExt(key, cleaned, live.position ?? 1, live.depth ?? 4, Boolean(live.scan), live.role ?? 0);
       } catch { /* ignore */ }
     }
   }
@@ -255,7 +274,7 @@ function injectExtensionSettingsPanel() {
             <div class="tl-jelly-title-wrap">
               <div class="tl-jelly-title-line">
                 <span class="tl-jelly-title">Token 透视镜</span>
-                <span class="tl-jelly-ver">v1.3.2</span>
+                <span class="tl-jelly-ver">v1.4.0</span>
               </div>
               <div class="tl-jelly-sub">by 克制 · 实发拆解 / 原地开关 / 正则体检</div>
             </div>
@@ -403,13 +422,18 @@ function bindEvents() {
   const eventTypes = ctx?.eventTypes || ctx?.event_types;
   if (!eventSource?.on || !eventTypes) return;
 
-  // Start a new capture before each generation
+  // Start a new capture before each generation & double-stage guard before prompt combine
   const onGenStart = () => {
     state.pending = createPendingCapture();
-    void enforceMutedExtensions();
+    void enforceExtensionGuards();
   };
   if (eventTypes.GENERATION_STARTED) {
     eventSource.on(eventTypes.GENERATION_STARTED, onGenStart);
+  }
+  if (eventTypes.GENERATE_BEFORE_COMBINE_PROMPTS) {
+    eventSource.on(eventTypes.GENERATE_BEFORE_COMBINE_PROMPTS, () => {
+      void enforceExtensionGuards();
+    });
   }
 
   // Capture exact activated World Info entries
@@ -496,6 +520,10 @@ function init() {
     get mutedExtensions() {
       return getPluginSettings().mutedExtensions;
     },
+    get scrubbedExtensions() {
+      return getPluginSettings().scrubbedExtensions;
+    },
+    enforceAll: enforceExtensionGuards,
     savePluginSettings,
     getSnapshot(mesId) {
       return state.snapshots.get(snapKey(mesId)) || null;

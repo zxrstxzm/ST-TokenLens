@@ -47,19 +47,29 @@ export function highlightElement(el) {
   setTimeout(() => el.classList.remove('tl-jump-highlight'), 2600);
 }
 
+function clickDrawerTrigger(el) {
+  if (!el) return false;
+  // In SillyTavern, the click handler lives on `.drawer-toggle` or `.drawer-icon`
+  // inside wrapper buttons like `#ai-config-button`, `#WI-button`, `#extensions-settings-button`.
+  const trigger = el.matches?.('.drawer-toggle, .drawer-icon, button, a')
+    ? el
+    : (el.querySelector?.('.drawer-toggle') || el.querySelector?.('.drawer-icon') || el);
+  trigger.click();
+  return true;
+}
+
 function ensureDrawerOpen(drawerSelector, buttonSelector) {
   const drawer = document.querySelector(drawerSelector);
-  if (!drawer) return false;
+  const btn = document.querySelector(buttonSelector);
+  if (!drawer) {
+    return btn ? clickDrawerTrigger(btn) : false;
+  }
   const isClosed =
     drawer.classList.contains('closedDrawer') ||
     drawer.classList.contains('closedIcon') ||
     getComputedStyle(drawer).display === 'none';
-  if (isClosed) {
-    const btn = document.querySelector(buttonSelector);
-    if (btn) {
-      btn.click();
-      return true;
-    }
+  if (isClosed && btn) {
+    return clickDrawerTrigger(btn);
   }
   return false;
 }
@@ -389,15 +399,46 @@ export async function jumpToNative(item, closeModal) {
 
     case 'extension_prompt': {
       ensureDrawerOpen('#rm_extensions_block', '#extensions-settings-button');
-      await sleep(200);
+      await sleep(240);
       const key = String(item.meta.extKey || '');
+      const keyLower = key.toLowerCase();
       let target = null;
       if (key === '1_memory') target = document.querySelector('#summary_container, .memory_contents');
-      else if (key.includes('vector')) target = document.querySelector('#vectors_container, .vectors_settings');
-      else if (key.startsWith('tavern_helper') || key.startsWith('th_')) target = document.querySelector('#tavern_helper');
+      else if (keyLower.includes('vector')) target = document.querySelector('#vectors_container, .vectors_settings');
+      else if (keyLower.startsWith('tavern_helper') || keyLower.startsWith('th_')) target = document.querySelector('#tavern_helper');
+
+      // Fuzzy-match third-party extension drawers by key prefix (e.g. liangliang -> 凉凉 / liangliang)
+      if (!target) {
+        const prefix = keyLower.split(/[_\-:\s]/)[0] || keyLower;
+        const aliasMap = {
+          liangliang: ['liangliang', '凉凉'],
+          pocket: ['pocket', '口袋', '状态栏'],
+          st: ['st-'],
+          memory: ['memory', '记忆', '总结'],
+          summary: ['summary', '总结', '记忆'],
+        };
+        const tokens = aliasMap[prefix] || [prefix];
+        const drawers = [...document.querySelectorAll('#extensions_settings .inline-drawer, #extensions_settings2 .inline-drawer')];
+        for (const d of drawers) {
+          const hay = `${d.id || ''} ${d.className || ''} ${d.querySelector('.inline-drawer-header')?.textContent || ''}`.toLowerCase();
+          if (tokens.some(t => t && t.length >= 2 && hay.includes(t))) {
+            target = d;
+            break;
+          }
+        }
+      }
+
       if (target) {
+        const content = target.querySelector?.('.inline-drawer-content');
+        const toggle = target.querySelector?.('.inline-drawer-toggle');
+        if (content && getComputedStyle(content).display === 'none' && toggle) {
+          toggle.click();
+          await sleep(160);
+        }
         highlightElement(target);
       } else {
+        const extRoot = document.querySelector('#extensions_settings2, #extensions_settings, #rm_extensions_block');
+        if (extRoot) highlightElement(extRoot);
         toast('info', `已打开扩展面板，请查找注入来源：${key}`);
       }
       return;
@@ -476,51 +517,117 @@ export async function jumpToNative(item, closeModal) {
   }
 }
 
+export const MERGED_REGEX_NAME = 'TokenLens-统一屏蔽不发给AI';
+
 /**
- * Create (or re-enable) a global SillyTavern Regex script configured as
- * `promptOnly: true, markdownOnly: false` so the user still sees the content
- * in chat while stripping it before sending to the LLM.
- * @param {{ scriptName: string, findRegex: string }} rule
- * @returns {Promise<{ id: string, scriptName: string, existed: boolean }>}
+ * Convert user input (either a bare tag name like `mise-en-scene` or a
+ * `/regex/flags` literal) into a normalized regex body & preview literal.
+ * @param {string} rawInput
+ * @returns {{ label: string, body: string, findRegex: string } | null}
  */
-export async function createPromptOnlyRegex({ scriptName, findRegex }) {
+export function normalizeCustomRuleInput(rawInput) {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) return null;
+
+  // Case 1: Full `/pattern/flags` literal
+  const lit = trimmed.match(/^\/([\s\S]+)\/([gimsuy]*)$/);
+  if (lit) {
+    try {
+      new RegExp(lit[1], lit[2] || 'gi');
+      return {
+        label: trimmed.length > 26 ? `${trimmed.slice(0, 24)}…` : trimmed,
+        body: lit[1],
+        findRegex: `/${lit[1]}/${lit[2].includes('g') ? lit[2] : `${lit[2] || 'i'}g`}`,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  // Case 2: Tag syntax `<tag>` or bare tag name `mise-en-scene`
+  const bareTag = trimmed.replace(/^<\/?/, '').replace(/\/?>$/, '').trim();
+  if (/^[a-zA-Z][a-zA-Z0-9_:-]*$/.test(bareTag)) {
+    const escaped = bareTag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const body = `<${escaped}\\b[\\s\\S]*?<\\/${escaped}>`;
+    return {
+      label: `<${bareTag}> 标签`,
+      body,
+      findRegex: `/${body}/gi`,
+    };
+  }
+
+  // Case 3: Raw regex body without slashes
+  try {
+    new RegExp(trimmed, 'gi');
+    return {
+      label: trimmed.length > 26 ? `${trimmed.slice(0, 24)}…` : trimmed,
+      body: trimmed,
+      findRegex: `/${trimmed}/gi`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function extractRegexBody(findRegex) {
+  const m = String(findRegex || '').match(/^\/([\s\S]+)\/[gimsuy]*$/);
+  return m ? m[1] : String(findRegex || '');
+}
+
+function getMergedRulesStore() {
+  const ctx = getSTContext();
+  const extSettings = ctx?.extensionSettings;
+  if (!extSettings) return [];
+  if (!extSettings.tokenlens) extSettings.tokenlens = { mutedExtensions: {}, scrubbedExtensions: {}, mergedRules: [] };
+  if (!Array.isArray(extSettings.tokenlens.mergedRules)) extSettings.tokenlens.mergedRules = [];
+  return extSettings.tokenlens.mergedRules;
+}
+
+export function getMergedRegexRules() {
+  return [...getMergedRulesStore()];
+}
+
+async function syncMergedRegexToST() {
   const ctx = getSTContext();
   const extSettings = ctx?.extensionSettings;
   if (!extSettings) throw new Error('无法读取 SillyTavern extensionSettings');
   if (!Array.isArray(extSettings.regex)) extSettings.regex = [];
 
-  const existing = extSettings.regex.find(
-    s => s && (s.findRegex === findRegex || s.scriptName === scriptName),
-  );
+  const rules = getMergedRulesStore();
+  let script = extSettings.regex.find(s => s && s.scriptName === MERGED_REGEX_NAME);
 
-  let resultId = '';
-  let resultName = scriptName;
-  let existed = false;
+  if (!rules.length) {
+    if (script) script.disabled = true;
+    try {
+      const mods = await loadSTModules();
+      (mods.script?.saveSettingsDebounced || ctx?.saveSettingsDebounced)?.();
+    } catch { /* ignore */ }
+    return { id: script?.id || '', scriptName: MERGED_REGEX_NAME, count: 0 };
+  }
 
-  if (existing) {
-    existing.disabled = false;
-    existing.promptOnly = true;
-    existing.markdownOnly = false;
-    existing.replaceString = '';
-    if (!Array.isArray(existing.placement) || !existing.placement.includes(2)) {
-      existing.placement = [1, 2];
-    }
-    resultId = String(existing.id || '');
-    resultName = existing.scriptName || scriptName;
-    existed = true;
-    toast('success', `已启用并修正现有正则「${resultName}」（仅影响后端提示词）`);
+  const combinedBody = rules.length === 1
+    ? rules[0].body
+    : `(?:${rules.map(r => r.body).join('|')})`;
+  const findRegex = `/${combinedBody}/gi`;
+
+  if (script) {
+    script.findRegex = findRegex;
+    script.disabled = false;
+    script.promptOnly = true;
+    script.markdownOnly = false;
+    script.replaceString = '';
+    script.placement = [1, 2];
   } else {
     const id = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
       ? crypto.randomUUID()
-      : `tl-regex-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-    extSettings.regex.push({
+      : `tl-merged-${Date.now()}`;
+    script = {
       id,
-      scriptName,
+      scriptName: MERGED_REGEX_NAME,
       findRegex,
       replaceString: '',
       trimStrings: [],
-      placement: [1, 2], // USER_INPUT (1) & AI_OUTPUT (2)
+      placement: [1, 2],
       disabled: false,
       markdownOnly: false,
       promptOnly: true,
@@ -528,16 +635,69 @@ export async function createPromptOnlyRegex({ scriptName, findRegex }) {
       substituteRegex: 0,
       minDepth: null,
       maxDepth: null,
-    });
-    resultId = id;
-    toast('success', `已创建全局正则「${scriptName}」：前台可见，发给 AI 时自动去除`);
+    };
+    extSettings.regex.push(script);
   }
 
   try {
     const mods = await loadSTModules();
     (mods.script?.saveSettingsDebounced || ctx?.saveSettingsDebounced)?.();
   } catch { /* ignore */ }
-  return { id: resultId, scriptName: resultName, existed };
+  return { id: String(script.id || ''), scriptName: MERGED_REGEX_NAME, count: rules.length };
+}
+
+/**
+ * Add (or update) a rule inside the single unified `TokenLens-统一屏蔽不发给AI`
+ * prompt-only global regex so we never clutter SillyTavern's regex list.
+ */
+export async function createPromptOnlyRegex({ id, label, scriptName, findRegex }) {
+  const body = extractRegexBody(findRegex);
+  if (!body) throw new Error('无效的正则表达式');
+  const rules = getMergedRulesStore();
+  const ruleId = id || `custom-${Date.now()}`;
+  const ruleLabel = label || scriptName || '自定义规则';
+
+  const existing = rules.find(r => r.id === ruleId || r.body === body);
+  if (existing) {
+    existing.label = ruleLabel;
+    existing.body = body;
+  } else {
+    rules.push({ id: ruleId, label: ruleLabel, body });
+  }
+
+  const res = await syncMergedRegexToST();
+  toast('success', `已合并「${ruleLabel}」进「${MERGED_REGEX_NAME}」（共 ${res.count} 项，仅占 1 条酒馆正则）`);
+  return { id: res.id, scriptName: res.scriptName, existed: Boolean(existing) };
+}
+
+export async function removeMergedRegexRule(ruleId) {
+  const rules = getMergedRulesStore();
+  const idx = rules.findIndex(r => r.id === ruleId);
+  if (idx === -1) return false;
+  const removed = rules.splice(idx, 1)[0];
+  await syncMergedRegexToST();
+  toast('info', `已从统一屏蔽正则中移出「${removed.label}」`);
+  return true;
+}
+
+/**
+ * Toggle automatic dirty-tag scrubbing for a third-party extension prompt
+ * (keeps the extension's real text intact while stripping leaked tags before send).
+ */
+export async function toggleInjectionScrub(extKey, enabled, runtime) {
+  if (!extKey) throw new Error('缺少扩展注入 key');
+  const scrubbed = runtime.scrubbedExtensions;
+  if (enabled) {
+    scrubbed[extKey] = true;
+    runtime.savePluginSettings?.();
+    await runtime.enforceAll?.();
+    toast('success', `已开启「${extKey}」发送前自动清洗残留标签（保留插件正文，仅剥离脏标签）`);
+  } else {
+    delete scrubbed[extKey];
+    runtime.savePluginSettings?.();
+    toast('info', `已关闭「${extKey}」自动清洗（下次由原插件刷新恢复）`);
+  }
+  return true;
 }
 
 function isNodeVisible(el) {

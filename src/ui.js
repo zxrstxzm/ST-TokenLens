@@ -7,7 +7,18 @@
 
 import { CATEGORY_META, collectBreakdown } from './collector.js';
 import { countTokens } from './tokenizer.js';
-import { toggleItem, saveItemContent, jumpToNative, createPromptOnlyRegex, jumpToRegexPanel } from './actions.js';
+import {
+  toggleItem,
+  saveItemContent,
+  jumpToNative,
+  createPromptOnlyRegex,
+  removeMergedRegexRule,
+  getMergedRegexRules,
+  normalizeCustomRuleInput,
+  MERGED_REGEX_NAME,
+  jumpToRegexPanel,
+  toggleInjectionScrub,
+} from './actions.js';
 import './catFigurine.js';
 const { buildCatFigurineHTML, bindCatFigurineInteractions } = globalThis.STTokenLensCat;
 
@@ -270,6 +281,9 @@ export class TokenLensUI {
       showFilteredDrawer: false,
       filteredSampleIdx: 0,
       filteredMode: 'diff',
+      showCustomRegexBox: false,
+      customRegexInput: '',
+      customRegexMode: 'diff',
       lastCreatedRegex: null, // { id, scriptName }
       drafts: new Map(),
       loading: false,
@@ -844,6 +858,9 @@ export class TokenLensUI {
           </div>
           <div class="tl-audit-head-actions">
             ${showBtn}
+            <button type="button" class="tl-btn tl-audit-btn ${this.state.showCustomRegexBox ? 'is-active' : ''}" data-tl-toggle-custom-rx title="自由添加要屏蔽的标签名或正则表达式（自动合并进同一条正则）">
+              <i class="fa-solid fa-plus"></i><span>自定义</span>
+            </button>
             <button type="button" class="tl-icon-btn tl-audit-jump" data-tl-jump-regex title="跳转到酒馆正则表达式面板查看是否落实">
               <i class="fa-solid fa-arrow-up-right-from-square"></i>
             </button>
@@ -888,9 +905,76 @@ export class TokenLensUI {
             <i class="fa-solid fa-circle-info"></i>
             <span>${audit.engineAvailable ? '当前楼层暂无被「仅影响后端提示词」正则过滤掉的内容' : '未检测到酒馆正则引擎，当前按原始聊天正文估算'}</span>
           </div>
-          <button type="button" class="tl-icon-btn tl-audit-jump" data-tl-jump-regex title="跳转到酒馆正则表达式面板">
-            <i class="fa-solid fa-arrow-up-right-from-square"></i>
-          </button>
+          <div class="tl-audit-head-actions">
+            <button type="button" class="tl-btn tl-audit-btn ${this.state.showCustomRegexBox ? 'is-active' : ''}" data-tl-toggle-custom-rx title="自由添加要屏蔽的标签名或正则表达式（自动合并进同一条正则）">
+              <i class="fa-solid fa-plus"></i><span>自定义</span>
+            </button>
+            <button type="button" class="tl-icon-btn tl-audit-jump" data-tl-jump-regex title="跳转到酒馆正则表达式面板">
+              <i class="fa-solid fa-arrow-up-right-from-square"></i>
+            </button>
+          </div>
+        </div>
+      `);
+    }
+
+    // Unified merged rules chips (all TokenLens rules live in ONE ST regex!)
+    const mergedRules = getMergedRegexRules();
+    if (mergedRules.length) {
+      parts.push(`
+        <div class="tl-rx-chip-row tl-merged-row">
+          <span class="tl-rx-label" title="以下规则已自动合并为酒馆里的同一条正则「${MERGED_REGEX_NAME}」">统一屏蔽(${mergedRules.length})：</span>
+          ${mergedRules.map(r => `
+            <span class="tl-merged-chip">
+              <span>${esc(r.label)}</span>
+              <button type="button" data-tl-rm-merged="${esc(r.id)}" title="从统一屏蔽正则中移出">×</button>
+            </span>
+          `).join('')}
+        </div>
+      `);
+    }
+
+    // Custom tag / regex builder with live preview
+    if (this.state.showCustomRegexBox) {
+      const parsed = normalizeCustomRuleInput(this.state.customRegexInput);
+      let customPreviewHtml = '';
+      if (parsed) {
+        const histItems = (this.state.report?.items || []).filter(i => i.subType === 'chat_message' && i.rawContent);
+        const re = parseRegexLiteral(parsed.findRegex);
+        let hitFloors = 0;
+        let firstHit = null;
+        if (re) {
+          for (const h of histItems) {
+            re.lastIndex = 0;
+            if (re.test(h.rawContent)) {
+              hitFloors++;
+              if (!firstHit) firstHit = h;
+            }
+          }
+        }
+        customPreviewHtml = firstHit
+          ? `
+            <div class="tl-preview-bar">
+              <span class="tl-rx-label">已命中 ${hitFloors} 楼（示例：${esc(firstHit.title)}）</span>
+              <div class="tl-seg-tabs">
+                <button type="button" class="tl-seg-tab ${this.state.customRegexMode === 'diff' ? 'is-active' : ''}" data-tl-custom-mode="diff">高亮删减</button>
+                <button type="button" class="tl-seg-tab ${this.state.customRegexMode === 'after' ? 'is-active' : ''}" data-tl-custom-mode="after">过滤后</button>
+              </div>
+            </div>
+            <div class="tl-diff-box">${renderRegexPreviewHtml(firstHit.rawContent, parsed.findRegex, this.state.customRegexMode)}</div>
+          `
+          : `<div class="tl-diff-ctx">当前聊天实发正文中暂未匹配到 <code>${esc(parsed.findRegex)}</code>（仍可保存以便后续新楼层生效）</div>`;
+      } else if (this.state.customRegexInput.trim()) {
+        customPreviewHtml = `<div class="tl-audit-warn">正则语法无效，请检查括号或转义符</div>`;
+      }
+      parts.push(`
+        <div class="tl-preview-drawer tl-custom-rx-box">
+          <div class="tl-custom-rx-row">
+            <input type="text" class="tl-search" data-tl-custom-rx-input value="${esc(this.state.customRegexInput)}" placeholder="输入标签名(如 mise-en-scene) 或 /正则/gi" />
+            <button type="button" class="tl-btn tl-btn-primary tl-leak-btn" data-tl-apply-custom-rx ${parsed ? '' : 'disabled'}>
+              <i class="fa-solid fa-plus"></i><span>合并屏蔽</span>
+            </button>
+          </div>
+          ${customPreviewHtml}
         </div>
       `);
     }
@@ -980,8 +1064,13 @@ export class TokenLensUI {
 
   buildInjectionAuditHTML(injAudit, catId) {
     if (!injAudit || !injAudit.affectedCount || (catId !== 'injection' && catId !== 'all')) return '';
+    const scrubbed = this.runtime.scrubbedExtensions || {};
     const rows = injAudit.findings.map(f => {
       const tags = f.leaks.map(l => `${esc(l.label)} (${fmtShort(l.tokens)}t)`).join('、');
+      const isScrubbed = Boolean(f.extKey && scrubbed[f.extKey]);
+      const scrubBtn = f.extKey
+        ? `<button type="button" class="tl-btn ${isScrubbed ? 'tl-audit-btn is-active' : 'tl-btn-primary tl-leak-btn'}" data-tl-scrub-ext="${esc(f.extKey)}" title="${isScrubbed ? '点击关闭自动清洗' : '保留插件正文，发送前自动剥离残留脏标签'}"><i class="fa-solid fa-broom"></i><span>${isScrubbed ? '已自动清洗' : '自动清洗'}</span></button>`
+        : '';
       return `
         <div class="tl-leak-row">
           <div class="tl-leak-info">
@@ -989,9 +1078,12 @@ export class TokenLensUI {
             <strong>${esc(f.title)}</strong>
             <span class="tl-leak-meta">含 ${tags}</span>
           </div>
-          <button type="button" class="tl-btn tl-audit-btn" data-tl-focus-uid="${esc(f.uid)}" title="展开查看该插件注入内容">
-            <i class="fa-solid fa-eye"></i><span>查看</span>
-          </button>
+          <div class="tl-leak-actions">
+            <button type="button" class="tl-btn tl-audit-btn" data-tl-focus-uid="${esc(f.uid)}" title="展开查看该插件注入内容">
+              <i class="fa-solid fa-eye"></i><span>查看</span>
+            </button>
+            ${scrubBtn}
+          </div>
         </div>
       `;
     }).join('');
@@ -999,7 +1091,7 @@ export class TokenLensUI {
       <div class="tl-audit-card tl-inj-audit">
         <div class="tl-audit-row tl-audit-warn">
           <i class="fa-solid fa-plug-circle-exclamation"></i>
-          <span>监控到 <strong>${injAudit.affectedCount}</strong> 个插件/脚本注入仍含未排除标签，共占约 <strong>${fmtNum(injAudit.totalLeakTokens)} t</strong>（建议到对应插件排查排除规则或在此静音）</span>
+          <span>监控到 <strong>${injAudit.affectedCount}</strong> 个插件/脚本注入仍含未排除标签，共占约 <strong>${fmtNum(injAudit.totalLeakTokens)} t</strong>（可点「自动清洗」仅剥离脏标签，或拨下方开关静音）</span>
         </div>
         <div class="tl-leak-list">${rows}</div>
       </div>
@@ -1099,22 +1191,96 @@ export class TokenLensUI {
       });
     });
 
-    // One-click prompt-only regex creation with confirmation
+    // Toggle custom regex builder & live preview
+    listEl.querySelectorAll('[data-tl-toggle-custom-rx]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.state.showCustomRegexBox = !this.state.showCustomRegexBox;
+        this.renderDetailList();
+      });
+    });
+    const customInput = listEl.querySelector('[data-tl-custom-rx-input]');
+    if (customInput) {
+      customInput.addEventListener('input', (e) => {
+        this.state.customRegexInput = e.target.value;
+        const pos = e.target.selectionStart;
+        this.renderDetailList();
+        const fresh = this.win.querySelector('[data-tl-custom-rx-input]');
+        if (fresh) {
+          fresh.focus();
+          try { fresh.setSelectionRange(pos, pos); } catch { /* ignore */ }
+        }
+      });
+    }
+    listEl.querySelectorAll('[data-tl-custom-mode]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.state.customRegexMode = btn.dataset.tlCustomMode;
+        this.renderDetailList();
+      });
+    });
+    listEl.querySelectorAll('[data-tl-apply-custom-rx]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const parsed = normalizeCustomRuleInput(this.state.customRegexInput);
+        if (!parsed) return;
+        btn.disabled = true;
+        try {
+          const created = await createPromptOnlyRegex({
+            id: `custom:${parsed.body}`,
+            label: parsed.label,
+            findRegex: parsed.findRegex,
+          });
+          this.state.lastCreatedRegex = { id: created.id, scriptName: created.scriptName };
+          this.state.customRegexInput = '';
+          this.state.showCustomRegexBox = false;
+          await this.refresh();
+        } catch (err) {
+          window.toastr?.error?.(err?.message || String(err), 'Token透视镜');
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      });
+    });
+    listEl.querySelectorAll('[data-tl-rm-merged]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        await removeMergedRegexRule(btn.dataset.tlRmMerged);
+        await this.refresh();
+      });
+    });
+
+    // Toggle automatic dirty-tag scrub for a third-party extension prompt
+    listEl.querySelectorAll('[data-tl-scrub-ext]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const key = btn.dataset.tlScrubExt;
+        const isOn = Boolean(this.runtime.scrubbedExtensions?.[key]);
+        btn.disabled = true;
+        try {
+          await toggleInjectionScrub(key, !isOn, this.runtime);
+          await this.refresh();
+        } catch (err) {
+          window.toastr?.error?.(err?.message || String(err), 'Token透视镜');
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      });
+    });
+
+    // One-click prompt-only regex creation (merged into single unified ST regex)
     listEl.querySelectorAll('[data-tl-create-regex]').forEach(btn => {
       btn.addEventListener('click', async () => {
         const idx = Number(btn.dataset.tlCreateRegex);
         const leak = this.state.report?.regexAudit?.leaks?.[idx];
         if (!leak) return;
         const ok = window.confirm(
-          `是否为「${leak.label}」创建一条酒馆全局正则？\n\n` +
-          `• 规则名称：${leak.scriptName}\n` +
+          `是否将「${leak.label}」合并进统一屏蔽正则？\n\n` +
+          `• 统一规则名：${MERGED_REGEX_NAME}（所有屏蔽项合并为同一条酒馆正则，不占多行）\n` +
           `• 匹配正则：${leak.findRegex}\n` +
-          `• 生效方式：仅影响后端提示词（你在聊天里照常可见，但发给 AI 时会自动去除，预计立省约 ${fmtNum(leak.tokens)} tokens）`,
+          `• 生效方式：仅影响后端提示词（你在聊天里照常可见，发给 AI 时自动去除，预计省约 ${fmtNum(leak.tokens)} tokens）`,
         );
         if (!ok) return;
         btn.disabled = true;
         try {
           const created = await createPromptOnlyRegex({
+            id: leak.id,
+            label: leak.label,
             scriptName: leak.scriptName,
             findRegex: leak.findRegex,
           });

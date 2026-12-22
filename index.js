@@ -274,7 +274,7 @@ function injectExtensionSettingsPanel() {
             <div class="tl-jelly-title-wrap">
               <div class="tl-jelly-title-line">
                 <span class="tl-jelly-title">Token 透视镜</span>
-                <span class="tl-jelly-ver">v1.4.2</span>
+                <span class="tl-jelly-ver">v1.4.3</span>
               </div>
               <div class="tl-jelly-sub">by 克制 · 实发拆解 / 原地开关 / 正则体检</div>
             </div>

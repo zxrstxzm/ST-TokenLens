@@ -20,23 +20,55 @@ function sleep(ms) {
   return new Promise(r => setTimeout(r, ms));
 }
 
-async function waitForElement(selector, timeoutMs = 2600, root = document) {
+async function waitForElement(selector, timeoutMs = 900, root = document) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     const el = root.querySelector(selector);
     if (el) return el;
-    await sleep(80);
+    await sleep(30);
   }
   return null;
 }
 
+function scrollScrollableAncestor(el) {
+  let parent = el?.parentElement;
+  while (parent && parent !== document.body && parent !== document.documentElement) {
+    const style = getComputedStyle(parent);
+    const canScrollY = (style.overflowY === 'auto' || style.overflowY === 'scroll') && parent.scrollHeight > parent.clientHeight + 8;
+    if (canScrollY) {
+      const pRect = parent.getBoundingClientRect();
+      const eRect = el.getBoundingClientRect();
+      if (pRect.height > 40) {
+        const targetTop = parent.scrollTop + (eRect.top - pRect.top) - (pRect.height / 2) + (eRect.height / 2);
+        parent.scrollTop = Math.max(0, targetTop);
+        return;
+      }
+    }
+    parent = parent.parentElement;
+  }
+}
+
+function expandAncestorDrawers(el) {
+  let cur = el?.parentElement;
+  while (cur && cur !== document.body) {
+    if (cur.classList?.contains('inline-drawer-content') && getComputedStyle(cur).display === 'none') {
+      const toggle = cur.closest('.inline-drawer')?.querySelector(':scope > .inline-drawer-header .inline-drawer-toggle, :scope > .inline-drawer-toggle');
+      toggle?.click?.();
+    }
+    cur = cur.parentElement;
+  }
+}
+
 /**
- * Scroll element into view and play a crisp highlight pulse animation.
+ * Scroll element into view immediately (and re-center once ST's drawer transition settles)
+ * and play a crisp highlight pulse animation.
  */
 export function highlightElement(el) {
   if (!el) return;
+  expandAncestorDrawers(el);
+  scrollScrollableAncestor(el);
   try {
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.scrollIntoView({ behavior: 'auto', block: 'center' });
   } catch {
     el.scrollIntoView();
   }
@@ -44,34 +76,62 @@ export function highlightElement(el) {
   // Force reflow to restart animation
   void el.offsetWidth;
   el.classList.add('tl-jump-highlight');
-  setTimeout(() => el.classList.remove('tl-jump-highlight'), 2600);
+  // Re-center once after ST's drawer slide animation finishes
+  setTimeout(() => {
+    if (!el.isConnected) return;
+    scrollScrollableAncestor(el);
+    try { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch { /* ignore */ }
+  }, 220);
+  setTimeout(() => el.classList.remove('tl-jump-highlight'), 2800);
 }
 
 function clickDrawerTrigger(el) {
   if (!el) return false;
   // In SillyTavern, the click handler lives on `.drawer-toggle` or `.drawer-icon`
-  // inside wrapper buttons like `#ai-config-button`, `#WI-button`, `#extensions-settings-button`.
+  // inside wrapper buttons like `#ai-config-button`, `#WI-SP-button`, `#extensions-settings-button`.
   const trigger = el.matches?.('.drawer-toggle, .drawer-icon, button, a')
     ? el
-    : (el.querySelector?.('.drawer-toggle') || el.querySelector?.('.drawer-icon') || el);
+    : (el.querySelector?.('.drawer-icon') || el.querySelector?.('.drawer-toggle') || el);
   trigger.click();
   return true;
 }
 
 function ensureDrawerOpen(drawerSelector, buttonSelector) {
   const drawer = document.querySelector(drawerSelector);
-  const btn = document.querySelector(buttonSelector);
+  // Prefer the drawer's own sibling `.drawer-toggle` / `.drawer-icon` inside its `.drawer` wrapper
+  const siblingTrigger = drawer?.closest?.('.drawer')?.querySelector?.('.drawer-icon, .drawer-toggle');
+  const btn = siblingTrigger || (buttonSelector ? document.querySelector(buttonSelector) : null);
+
   if (!drawer) {
     return btn ? clickDrawerTrigger(btn) : false;
   }
+  const icon = drawer.closest?.('.drawer')?.querySelector?.('.drawer-icon');
   const isClosed =
     drawer.classList.contains('closedDrawer') ||
-    drawer.classList.contains('closedIcon') ||
-    getComputedStyle(drawer).display === 'none';
+    icon?.classList.contains('closedIcon') ||
+    getComputedStyle(drawer).display === 'none' ||
+    drawer.offsetHeight < 20;
   if (isClosed && btn) {
     return clickDrawerTrigger(btn);
   }
   return false;
+}
+
+async function waitForDrawerReady(drawerSelector, maxMs = 450) {
+  const start = Date.now();
+  while (Date.now() - start < maxMs) {
+    const drawer = document.querySelector(drawerSelector);
+    if (
+      drawer &&
+      !drawer.classList.contains('closedDrawer') &&
+      getComputedStyle(drawer).display !== 'none' &&
+      drawer.offsetHeight > 40
+    ) {
+      return drawer;
+    }
+    await sleep(25);
+  }
+  return document.querySelector(drawerSelector);
 }
 
 /**
@@ -329,16 +389,31 @@ export async function saveItemContent(item, newContent, runtime) {
  */
 export async function jumpToNative(item, closeModal) {
   closeModal?.();
-  await sleep(80);
 
   switch (item.subType) {
     case 'preset_prompt': {
-      ensureDrawerOpen('#left-nav-panel', '#ai-config-button');
-      await sleep(160);
+      ensureDrawerOpen('#left-nav-panel', '#leftNavDrawerIcon, #ai-config-button');
+      await waitForDrawerReady('#left-nav-panel', 450);
+
       const id = CSS.escape(String(item.meta.identifier));
-      const row = await waitForElement(`.completion_prompt_manager_prompt[data-pm-identifier="${id}"]`, 2000);
+      let row =
+        document.querySelector(`#completion_prompt_manager_list li[data-pm-identifier="${id}"]`) ||
+        document.querySelector(`[data-pm-identifier="${id}"]`) ||
+        await waitForElement(`[data-pm-identifier="${id}"]`, 600);
+
+      // Fallback: match by exact prompt name inside Prompt Manager list
+      if (!row && item.title) {
+        const wanted = String(item.title).trim();
+        const rows = [...document.querySelectorAll('#completion_prompt_manager_list li')];
+        row = rows.find(li => {
+          const nameEl = li.querySelector('.prompt-manager-prompt-name, .completion_prompt_manager_prompt_name');
+          return (nameEl?.textContent || li.textContent || '').trim() === wanted;
+        }) || rows.find(li => (li.textContent || '').includes(wanted));
+      }
+
       if (row) {
         highlightElement(row);
+        toast('success', `已定位到预设条目「${item.title}」`);
       } else {
         const list = document.querySelector('#completion_prompt_manager_list');
         if (list) highlightElement(list);
@@ -349,8 +424,8 @@ export async function jumpToNative(item, closeModal) {
 
     case 'worldinfo_entry': {
       const { bookName, entryUid } = item.meta;
-      ensureDrawerOpen('#WorldInfo', '#WI-button');
-      await sleep(180);
+      ensureDrawerOpen('#WorldInfo', '#WIDrawerIcon, #WI-SP-button, #WI-button');
+      await waitForDrawerReady('#WorldInfo', 450);
 
       const select = document.querySelector('#world_editor_select');
       if (select && bookName) {
@@ -358,25 +433,37 @@ export async function jumpToNative(item, closeModal) {
         if (option && select.value !== option.value) {
           select.value = option.value;
           select.dispatchEvent(new Event('change', { bubbles: true }));
-          // Also notify jQuery/Select2 if present
           if (window.$) {
             try { window.$(select).trigger('change'); } catch { /* ignore */ }
           }
-          await sleep(320);
+          await sleep(160);
         }
       }
 
       const uidEsc = CSS.escape(String(entryUid));
-      const entryEl = await waitForElement(`.world_entry[uid="${uidEsc}"]`, 2600);
+      let entryEl =
+        document.querySelector(`.world_entry[uid="${uidEsc}"]`) ||
+        await waitForElement(`.world_entry[uid="${uidEsc}"]`, 750);
+
+      // If paginated onto a later page, auto-filter via #world_info_search
+      if (!entryEl && item.title) {
+        const searchBox = document.querySelector('#world_info_search');
+        if (searchBox) {
+          searchBox.value = String(item.title).trim();
+          searchBox.dispatchEvent(new Event('input', { bubbles: true }));
+          entryEl = await waitForElement(`.world_entry[uid="${uidEsc}"]`, 600);
+        }
+      }
+
       if (entryEl) {
-        // Expand entry drawer if collapsed
         const drawerContent = entryEl.querySelector('.inline-drawer-content');
         const toggleBtn = entryEl.querySelector('.inline-drawer-toggle');
         if (drawerContent && getComputedStyle(drawerContent).display === 'none' && toggleBtn) {
           toggleBtn.click();
-          await sleep(120);
+          await sleep(60);
         }
         highlightElement(entryEl);
+        toast('success', `已定位到世界书条目「${item.title}」`);
       } else {
         toast('info', `已打开世界书「${bookName}」，请翻页或搜索条目 #${entryUid}（${item.title}）`);
       }
@@ -387,7 +474,7 @@ export async function jumpToNative(item, closeModal) {
       const panel = document.querySelector('#floatingPrompt');
       if (!panel || getComputedStyle(panel).display === 'none') {
         document.querySelector('#option_toggle_AN')?.click();
-        await sleep(150);
+        await sleep(80);
       }
       const box = document.querySelector('#extension_floating_prompt') || document.querySelector('#floatingPrompt');
       if (box) {
@@ -399,7 +486,7 @@ export async function jumpToNative(item, closeModal) {
 
     case 'extension_prompt': {
       ensureDrawerOpen('#rm_extensions_block', '#extensions-settings-button');
-      await sleep(240);
+      await waitForDrawerReady('#rm_extensions_block', 450);
       const key = String(item.meta.extKey || '');
       const keyLower = key.toLowerCase();
       let target = null;
@@ -433,7 +520,7 @@ export async function jumpToNative(item, closeModal) {
         const toggle = target.querySelector?.('.inline-drawer-toggle');
         if (content && getComputedStyle(content).display === 'none' && toggle) {
           toggle.click();
-          await sleep(160);
+          await sleep(80);
         }
         highlightElement(target);
       } else {
@@ -447,24 +534,98 @@ export async function jumpToNative(item, closeModal) {
     case 'th_script':
     case 'dynamic_injection': {
       ensureDrawerOpen('#rm_extensions_block', '#extensions-settings-button');
-      await sleep(220);
-      const thRoot = document.querySelector('#tavern_helper');
+      await waitForDrawerReady('#rm_extensions_block', 450);
+
+      // Locate 酒馆助手 (JS-Slash-Runner / TavernHelper) drawer by id OR header text
+      let thRoot = document.querySelector('#tavern_helper, #js_slash_runner, [id*="tavern_helper"], [id*="slash_runner"]');
+      if (!thRoot) {
+        const drawers = [...document.querySelectorAll('#extensions_settings .inline-drawer, #extensions_settings2 .inline-drawer, #rm_extensions_block .inline-drawer')];
+        thRoot = drawers.find(d => {
+          const hdr = d.querySelector('.inline-drawer-header')?.textContent || '';
+          return /酒馆助手|tavern\s*helper|js-slash-runner/i.test(hdr);
+        }) || null;
+      }
+
       if (thRoot) {
-        // Expand tavern_helper drawer if collapsed
-        const thContent = thRoot.querySelector('.inline-drawer-content');
-        const thToggle = thRoot.querySelector('.inline-drawer-toggle');
+        // Expand 酒馆助手 main drawer if collapsed
+        const thContent = thRoot.querySelector(':scope > .inline-drawer-content') || thRoot.querySelector('.inline-drawer-content');
+        const thToggle = thRoot.querySelector(':scope > .inline-drawer-header .inline-drawer-toggle, :scope > .inline-drawer-toggle') || thRoot.querySelector('.inline-drawer-toggle');
         if (thContent && getComputedStyle(thContent).display === 'none' && thToggle) {
           thToggle.click();
-          await sleep(220);
+          await sleep(160);
         }
+
+        // Open "脚本库" sub-drawer/tab if present and collapsed
+        const subDrawers = [...thRoot.querySelectorAll('.inline-drawer')];
+        const scriptDrawer = subDrawers.find(d => /脚本库|脚本/.test(d.querySelector('.inline-drawer-header')?.textContent || ''));
+        if (scriptDrawer) {
+          const sc = scriptDrawer.querySelector('.inline-drawer-content');
+          const st = scriptDrawer.querySelector('.inline-drawer-toggle');
+          if (sc && getComputedStyle(sc).display === 'none' && st) {
+            st.click();
+            await sleep(140);
+          }
+        }
+
+        // Switch scope tab if applicable (global -> 全局 / character -> 局部 / preset -> 预设)
+        const scope = item.meta?.scope;
+        const scopeRe = scope === 'character' ? /局部|角色/ : scope === 'preset' ? /预设/ : scope === 'global' ? /全局/ : null;
+        if (scopeRe) {
+          const tabBtns = [...thRoot.querySelectorAll('button, [role="tab"], .menu_button')];
+          const tab = tabBtns.find(b => {
+            const t = (b.textContent || '').trim();
+            return t.length <= 12 && scopeRe.test(t) && isNodeVisible(b);
+          });
+          if (tab) {
+            tab.click();
+            await sleep(120);
+          }
+        }
+
+        // 1) Try exact data-script-id match
         if (item.meta?.scriptId) {
-          const row = await waitForElement(`[data-script-id="${CSS.escape(String(item.meta.scriptId))}"]`, 1800, thRoot);
-          if (row) {
-            highlightElement(row);
+          const byId = thRoot.querySelector(`[data-script-id="${CSS.escape(String(item.meta.scriptId))}"]`);
+          if (byId) {
+            highlightElement(byId);
+            toast('success', `已定位到酒馆助手脚本「${item.meta.scriptName || item.title}」`);
             return;
           }
         }
-        highlightElement(thRoot);
+
+        // 2) Match rendered Vue script row by scriptName text
+        const wantedName = String(item.meta?.scriptName || '').trim();
+        if (wantedName) {
+          const scopeRoot = scriptDrawer || thRoot;
+          const candidates = [...scopeRoot.querySelectorAll('li, [class*="script"], [class*="item"], [class*="row"], span, div')];
+          let matchedNode = null;
+          for (const node of candidates) {
+            // Prefer compact leaf/label nodes whose own text matches the script name
+            if (node.children.length > 3) continue;
+            const txt = (node.textContent || '').trim();
+            if (txt === wantedName) {
+              matchedNode = node.closest('li, [class*="script"], [class*="item"], [class*="row"]') || node;
+              break;
+            }
+          }
+          if (!matchedNode) {
+            for (const node of candidates) {
+              if (node.children.length > 2) continue;
+              const txt = (node.textContent || '').trim();
+              if (txt && txt.length <= wantedName.length + 16 && txt.includes(wantedName)) {
+                matchedNode = node.closest('li, [class*="script"], [class*="item"], [class*="row"]') || node;
+                break;
+              }
+            }
+          }
+          if (matchedNode) {
+            highlightElement(matchedNode);
+            toast('success', `已定位到酒馆助手脚本「${wantedName}」`);
+            return;
+          }
+        }
+
+        highlightElement(scriptDrawer || thRoot);
+        toast('info', `已打开「酒馆助手」${wantedName ? `，请在脚本库中查看「${wantedName}」（若在文件夹内请展开对应文件夹）` : ''}`);
       } else {
         toast('info', '已打开扩展面板，请检查酒馆助手或相关注入扩展');
       }
@@ -472,18 +633,17 @@ export async function jumpToNative(item, closeModal) {
     }
 
     case 'character_field': {
-      ensureDrawerOpen('#right-nav-panel', '#rm_button_selected_ch');
-      await sleep(180);
+      ensureDrawerOpen('#right-nav-panel', '#rightNavDrawerIcon, #rm_button_selected_ch');
+      await waitForDrawerReady('#right-nav-panel', 450);
       const { fieldKey, domSelector } = item.meta;
       if (fieldKey === 'system_prompt' || fieldKey === 'post_history_instructions' || fieldKey === 'personality' || fieldKey === 'scenario' || fieldKey === 'mes_example') {
-        // Open Advanced Definitions popup if the field lives inside it and isn't visible
         const el = document.querySelector(domSelector);
         if (!el || getComputedStyle(el).display === 'none' || el.offsetParent === null) {
           document.querySelector('#advanced_div')?.click();
-          await sleep(200);
+          await sleep(100);
         }
       }
-      const target = await waitForElement(domSelector, 1500);
+      const target = await waitForElement(domSelector, 700);
       if (target) {
         highlightElement(target);
         target.focus?.();
@@ -493,8 +653,8 @@ export async function jumpToNative(item, closeModal) {
 
     case 'persona': {
       ensureDrawerOpen('#PersonaManagement', '#persona-management-button');
-      await sleep(180);
-      const box = await waitForElement('#persona_description', 1500);
+      await waitForDrawerReady('#PersonaManagement', 450);
+      const box = await waitForElement('#persona_description', 700);
       if (box) {
         highlightElement(box);
         box.focus?.();
@@ -739,7 +899,6 @@ function findRegexScriptRow(root, scriptId, scriptName) {
  */
 export async function jumpToRegexPanel(target = {}, closeModal) {
   closeModal?.();
-  await sleep(80);
 
   let regexContainer = document.querySelector('#regex_container, #saved_regex_scripts');
   const alreadyVisible = isNodeVisible(regexContainer);
@@ -752,7 +911,7 @@ export async function jumpToRegexPanel(target = {}, closeModal) {
     if (!inRedBird && !inStMate) {
       // Standard SillyTavern extensions drawer
       ensureDrawerOpen('#rm_extensions_block', '#extensions-settings-button');
-      await sleep(220);
+      await waitForDrawerReady('#rm_extensions_block', 450);
     } else {
       // Try clicking a visible tab/button referencing regex inside the third-party shell
       const navCandidates = [...document.querySelectorAll('button, [role="tab"], .menu_button, .rbt-tab, .stm-tab')];
@@ -763,13 +922,13 @@ export async function jumpToRegexPanel(target = {}, closeModal) {
       });
       if (regexTab) {
         regexTab.click();
-        await sleep(220);
+        await sleep(120);
       } else {
         // Fallback: try native extensions button only if it is visible
         const nativeExtBtn = document.querySelector('#extensions-settings-button');
         if (isNodeVisible(nativeExtBtn)) {
           ensureDrawerOpen('#rm_extensions_block', '#extensions-settings-button');
-          await sleep(220);
+          await waitForDrawerReady('#rm_extensions_block', 450);
         }
       }
     }

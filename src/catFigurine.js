@@ -535,12 +535,155 @@
   }
 
 
-  // Retain only a small, resampled bitmap, never a file path or original image.
+  // Retain only a resampled bitmap, never a file path or original image.
   let picture = null;
+  let activeSlotId = null;
+  let galleryCache = []; // [{ id, name, dataUrl, keep, style, createdAt }]
+  const MAX_SLOTS = 16;
+  const hdSize = 440;
+  let imgStyle = 'standee'; // 'standee' (HD 3D acrylic) | 'voxel' (pixel particles)
+  const imgStyleKey = 'st-tokenlens.img-style.v1';
+  const activeSlotKey = 'st-tokenlens.active-slot.v1';
+  try {
+    const savedStyle = localStorage.getItem(imgStyleKey);
+    if (savedStyle === 'voxel' || savedStyle === 'standee') imgStyle = savedStyle;
+    activeSlotId = localStorage.getItem(activeSlotKey) || null;
+  } catch { /* optional */ }
+
+  // Lightweight IndexedDB store for multi-slot standee/image collection
+  const IDB_NAME = 'STTokenLensGalleryDB';
+  const IDB_STORE = 'standees';
+  let idbPromise = null;
+
+  function openGalleryDB() {
+    if (idbPromise) return idbPromise;
+    idbPromise = new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') return reject(new Error('no-idb'));
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE, { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('idb-open-failed'));
+    });
+    return idbPromise;
+  }
+
+  async function idbGetAllSlots() {
+    try {
+      const db = await openGalleryDB();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).getAll();
+        req.onsuccess = () => {
+          const rows = Array.isArray(req.result) ? req.result : [];
+          rows.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          resolve(rows);
+        };
+        req.onerror = () => reject(req.error);
+      });
+    } catch {
+      return galleryCache;
+    }
+  }
+
+  async function idbPutSlot(slot) {
+    const idx = galleryCache.findIndex(s => s.id === slot.id);
+    if (idx >= 0) galleryCache[idx] = slot;
+    else galleryCache.unshift(slot);
+    try {
+      const db = await openGalleryDB();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(slot);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function idbDeleteSlot(id) {
+    galleryCache = galleryCache.filter(s => s.id !== id);
+    try {
+      const db = await openGalleryDB();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).delete(id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch { /* ignore */ }
+  }
+
+  function persistActiveSlotId(id) {
+    activeSlotId = id || null;
+    try {
+      if (activeSlotId) localStorage.setItem(activeSlotKey, activeSlotId);
+      else localStorage.removeItem(activeSlotKey);
+    } catch { /* optional */ }
+  }
+
+  function buildStandeeCutout(hdCanvasRaw, hdBg, keep) {
+    const w = hdCanvasRaw.width, h = hdCanvasRaw.height;
+    const rawCtx = hdCanvasRaw.getContext('2d');
+    const src = rawCtx.getImageData(0, 0, w, h);
+    const data = new Uint8ClampedArray(src.data);
+    const trim = hdBg && !keep;
+
+    let left = w, right = 0, top = h, bottom = 0;
+    for (let i = 0; i < w * h; i++) {
+      if (trim && hdBg[i]) {
+        data[i * 4 + 3] = 0;
+        continue;
+      }
+      if (data[i * 4 + 3] >= 16) {
+        const x = i % w, y = Math.floor(i / w);
+        if (x < left) left = x;
+        if (x > right) right = x;
+        if (y < top) top = y;
+        if (y > bottom) bottom = y;
+      }
+    }
+    if (right < left || bottom < top) { left = 0; right = w - 1; top = 0; bottom = h - 1; }
+
+    const cw = right - left + 1, ch = bottom - top + 1;
+    const pad = 10;
+    const cut = document.createElement('canvas');
+    cut.width = cw + pad * 2;
+    cut.height = ch + pad * 2;
+    const cctx = cut.getContext('2d');
+    const tmp = document.createElement('canvas');
+    tmp.width = w; tmp.height = h;
+    tmp.getContext('2d').putImageData(new ImageData(data, w, h), 0, 0);
+    cctx.drawImage(tmp, left, top, cw, ch, pad, pad, cw, ch);
+
+    // Pre-bake a soft translucent acrylic silhouette rim for 3D side thickness.
+    const rim = document.createElement('canvas');
+    rim.width = cut.width;
+    rim.height = cut.height;
+    const rctx = rim.getContext('2d');
+    const offsets = [[-3,0],[3,0],[0,-3],[0,3],[-2,-2],[2,-2],[-2,2],[2,2]];
+    for (const [ox, oy] of offsets) rctx.drawImage(cut, ox, oy);
+    rctx.globalCompositeOperation = 'source-in';
+    rctx.fillStyle = 'rgba(232, 242, 255, 0.92)';
+    rctx.fillRect(0, 0, rim.width, rim.height);
+    rctx.globalCompositeOperation = 'source-over';
+
+    return { cut, rim };
+  }
+
   async function sample(source) {
     const img = new Image();
     img.src = source;
     await img.decode();
+
+    // 1. Voxel 56px sample (for pixel particle mode)
     const surface = document.createElement('canvas');
     const ratio = 56 / Math.max(img.naturalWidth, img.naturalHeight);
     const w = surface.width = Math.max(1, round(img.naturalWidth*ratio));
@@ -556,7 +699,29 @@
     }
     if (!visible) throw Error('empty');
     const background = alpha ? null : findBackground(rgba, w, h);
-    return { rgba, w, h, alpha, background, png:surface.toDataURL() };
+
+    // 2. High-res 320px sample (for HD 3D acrylic standee mode)
+    const hdSurface = document.createElement('canvas');
+    const hdMax = 320;
+    const hdRatio = Math.min(1, hdMax / Math.max(img.naturalWidth, img.naturalHeight));
+    const hw = hdSurface.width = Math.max(1, round(img.naturalWidth * hdRatio));
+    const hh = hdSurface.height = Math.max(1, round(img.naturalHeight * hdRatio));
+    const hdCtx = hdSurface.getContext('2d');
+    hdCtx.imageSmoothingQuality = 'high';
+    hdCtx.drawImage(img, 0, 0, hw, hh);
+    const hdRgba = hdCtx.getImageData(0, 0, hw, hh).data;
+    const hdBackground = alpha ? null : findBackground(hdRgba, hw, hh);
+
+    // Save compact high-res thumbnail (WebP if supported, fallback PNG)
+    let hdPng = '';
+    try { hdPng = hdSurface.toDataURL('image/webp', 0.86); } catch { /* ignore */ }
+    if (!hdPng || !hdPng.startsWith('data:image/')) hdPng = hdSurface.toDataURL('image/png');
+
+    return {
+      rgba, w, h, alpha, background,
+      png: surface.toDataURL(),
+      hdSurface, hdBackground, hdPng,
+    };
   }
 
   function neighbours(i, w, h) {
@@ -622,7 +787,174 @@
         if (depth[i] === 1) shell.push([x,y,0,col,a]);
       }
     }
-    return { ...image, keep, points, shell, seeds, moving:points.map(p => p.slice()), scale: Math.min(9, 194/span) };
+    const standee = image.hdSurface ? buildStandeeCutout(image.hdSurface, image.hdBackground, keep) : null;
+    return { ...image, keep, standee, points, shell, seeds, moving:points.map(p => p.slice()), scale: Math.min(9, 194/span) };
+  }
+
+  // HD 3D Acrylic Standee renderer: segmented breathing, head sway, 3D acrylic
+  // side thickness, specular glass sheen, poke squash-and-stretch, and comic mood stickers.
+  function paintStandee(canvas, mood, time, yaw, pitch, look, pokeElapsed) {
+    const ctx = canvas.getContext('2d');
+    const S = canvas.width;
+    ctx.clearRect(0, 0, S, S);
+    const st = picture?.standee;
+    if (!st) return;
+
+    const { cut, rim } = st;
+    const padRatio = 0.78;
+    const fit = Math.min((S * padRatio) / cut.width, (S * padRatio) / cut.height);
+    const drawW = cut.width * fit;
+    const drawH = cut.height * fit;
+
+    const idleYaw = sin(time * 1.35) * 0.14;
+    const effYaw = yaw + idleYaw + look * 0.18;
+    const cosY = cos(effYaw);
+    const sinY = sin(effYaw);
+    const flipSign = cosY >= 0 ? 1 : -1;
+    const horizScale = Math.max(0.08, abs(cosY));
+
+    // Squash & stretch elastic bounce on tap/poke
+    let bounceX = 1, bounceY = 1;
+    if (pokeElapsed >= 0 && pokeElapsed < 0.75) {
+      const spring = Math.exp(-pokeElapsed * 5.8) * sin(pokeElapsed * 21);
+      bounceY = 1 - spring * 0.13;
+      bounceX = 1 + spring * 0.11;
+    }
+
+    const breath = sin(time * 2.4);
+    const sway = sin(time * 1.45);
+    const shakeX = mood === 'dizzy' ? sin(time * 34) * 2.4 : 0;
+    const baseCenterX = S * 0.5 + shakeX;
+    const baseBottomY = S * 0.89 + sin(time * 2.4 - 0.5) * 3.5;
+
+    // Soft acrylic pedestal shadow
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(baseCenterX, S * 0.91, drawW * 0.36 * Math.max(0.45, horizScale), S * 0.032, 0, 0, tau);
+    const shGrad = ctx.createRadialGradient(baseCenterX, S * 0.91, 2, baseCenterX, S * 0.91, drawW * 0.38);
+    shGrad.addColorStop(0, 'rgba(30, 22, 54, 0.36)');
+    shGrad.addColorStop(1, 'rgba(30, 22, 54, 0)');
+    ctx.fillStyle = shGrad;
+    ctx.fill();
+    ctx.restore();
+
+    const slices = 22;
+    const sliceSrcH = cut.height / slices;
+    const sliceDstH = (drawH / slices) * bounceY;
+    const thicknessPx = sinY * 11;
+
+    // Helper to draw segmented elastic-deformed image (pseudo-Live2D breathing & head sway)
+    const drawDeformed = (imgSource, offsetX, offsetY, alphaMul = 1) => {
+      ctx.save();
+      ctx.globalAlpha = alphaMul;
+      for (let i = 0; i < slices; i++) {
+        // p = 0 at feet (anchored), p = 1 at head top (most sway/breathing)
+        const p = 1 - (i + 0.5) / slices;
+        const headCurve = p * p;
+        const breathLift = p * breath * 3.2;
+        const swayX = headCurve * (sway * 5.2 + look * 8.5);
+        const tiltShift = (p - 0.5) * pitch * 12;
+        const localScaleX = horizScale * bounceX * (1 + sin(p * Math.PI) * breath * 0.016);
+        const w = drawW * localScaleX;
+        const y = baseBottomY - (slices - i) * sliceDstH - breathLift + offsetY;
+        const x = baseCenterX + swayX + tiltShift + offsetX;
+
+        ctx.save();
+        ctx.translate(x, y);
+        if (flipSign < 0) ctx.scale(-1, 1);
+        ctx.drawImage(
+          imgSource,
+          0, i * sliceSrcH, cut.width, sliceSrcH + 0.8,
+          -w / 2, 0, w, sliceDstH + 1.1,
+        );
+        ctx.restore();
+      }
+      ctx.restore();
+    };
+
+    // 1. 3D Acrylic side thickness extrusion layers
+    const layers = 5;
+    for (let l = layers; l >= 1; l--) {
+      const f = l / layers;
+      drawDeformed(rim, -thicknessPx * f, pitch * 4 * f, 0.22 + (1 - f) * 0.25);
+    }
+
+    // 2. Subtle front frosted acrylic border halo
+    drawDeformed(rim, 0, 0, 0.55);
+
+    // 3. Main HD character artwork
+    drawDeformed(cut, 0, 0, flipSign < 0 ? 0.86 : 1);
+
+    // 4. Sweeping acrylic glass specular highlight
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-atop';
+    const sheenPos = ((sin(time * 0.9 + effYaw * 1.8) + 1) * 0.5) * S;
+    const sheenGrad = ctx.createLinearGradient(sheenPos - 70, 0, sheenPos + 70, S);
+    sheenGrad.addColorStop(0, 'rgba(255,255,255,0)');
+    sheenGrad.addColorStop(0.5, 'rgba(255,255,255,0.22)');
+    sheenGrad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = sheenGrad;
+    ctx.fillRect(0, 0, S, S);
+    ctx.restore();
+
+    // 5. Dynamic comic mood stickers (linked to Token budget health)
+    const topY = baseBottomY - drawH * bounceY;
+    if (mood === 'happy') {
+      const stars = [
+        [baseCenterX - drawW * 0.44, topY + drawH * 0.16, 0, '#ffbd50'],
+        [baseCenterX + drawW * 0.44, topY + drawH * 0.12, 1.8, '#ff92b4'],
+        [baseCenterX + drawW * 0.38, topY + drawH * 0.42, 3.6, '#58d9ce'],
+      ];
+      for (const [sx, sy, phase, color] of stars) {
+        const sc = 4 + 3.5 * (0.5 + 0.5 * sin(time * 2.8 + phase));
+        ctx.save();
+        ctx.translate(sx, sy + sin(time * 2 + phase) * 3);
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(0, -sc); ctx.quadraticCurveTo(0, 0, sc, 0);
+        ctx.quadraticCurveTo(0, 0, 0, sc); ctx.quadraticCurveTo(0, 0, -sc, 0);
+        ctx.quadraticCurveTo(0, 0, 0, -sc);
+        ctx.fill();
+        ctx.restore();
+      }
+    } else if (mood === 'sweat') {
+      // Animated comic anime sweat drop near top-right of head
+      const dropY = topY + drawH * 0.14 + ((time * 18) % 14);
+      const dropX = baseCenterX + drawW * 0.34;
+      ctx.save();
+      ctx.translate(dropX, dropY);
+      ctx.beginPath();
+      ctx.moveTo(0, -14);
+      ctx.bezierCurveTo(10, -2, 11, 10, 0, 13);
+      ctx.bezierCurveTo(-11, 10, -10, -2, 0, -14);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(-3, 2, 2.5, 0, tau);
+      ctx.fillStyle = 'rgba(255,255,255,0.88)';
+      ctx.fill();
+      ctx.restore();
+    } else if (mood === 'dizzy') {
+      // Orbiting dizzy stars above head
+      for (let k = 0; k < 3; k++) {
+        const ang = time * 3.8 + k * (tau / 3);
+        const ox = baseCenterX + cos(ang) * (drawW * 0.32);
+        const oy = topY + 8 + sin(ang) * 9;
+        ctx.save();
+        ctx.translate(ox, oy);
+        ctx.fillStyle = k === 0 ? '#fbbf24' : k === 1 ? '#f87171' : '#fcd34d';
+        ctx.beginPath();
+        ctx.arc(0, 0, 5.5, 0, tau);
+        ctx.fill();
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = '#fff';
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
   }
 
   function paintImage(render, time, yaw, pitch, progress) {
@@ -649,21 +981,29 @@
         <span class="tl-callout-dot"></span><span>${meta.short}</span><strong>${n >= 1000 ? (n/1000).toFixed(1)+'k' : n}</strong></button>`;
     }).join('');
     return `<div class="tl-pixel-tools">
-        <button type="button" class="tl-pose-picker" data-pixel="choose" aria-expanded="false" title="切换内置猫咪">
-          <span>换咪</span><strong></strong><svg width="10" height="6" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+        <button type="button" class="tl-pose-picker" data-pixel="choose" aria-expanded="false" title="切换内置猫咪或已保存的立牌槽位">
+          <span>切换</span><strong></strong><svg width="10" height="6" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
         </button>
         <span class="tl-pixel-hint">拖动旋转 · 点部位查看</span>
         <button type="button" data-pixel="motion" title="暂停或恢复自动动画，仍可手动拖动和点选"></button>
+        <button type="button" data-pixel="imgstyle" hidden title="切换高清 3D 亚克力立牌 / 像素粒子风格">切像素</button>
         <button type="button" data-pixel="background" hidden>保留原底</button>
         <button type="button" data-pixel="replay" hidden>重聚</button>
-        <button type="button" data-pixel="reset" hidden>恢复猫咪</button>
-        <button type="button" data-pixel="import" title="选取本地图片，生成像素粒子。仅在浏览器保存缩略图。">
+        <button type="button" data-pixel="import" title="导入新图片并保存到 IndexedDB 立牌收藏槽">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="2.5"/><path d="M2 12l4-4 3 3 2-2 3 3"/><circle cx="10.5" cy="5.5" r="1"/></svg>
-          <span>导入图片</span></button>
+          <span>导入新槽</span></button>
         <input type="file" hidden accept="image/png,image/jpeg,image/webp,image/gif,image/avif"/>
       </div>
-      <div class="tl-pose-list" role="group" aria-label="选择内置猫咪" hidden>
-        ${poses.map(({name}, i) => `<button type="button" data-pose="${i}"><canvas width="220" height="220" aria-hidden="true"></canvas>${name}</button>`).join('')}
+      <div class="tl-pose-list" role="group" aria-label="选择内置猫咪或收藏立牌" hidden>
+        <div class="tl-pose-sec-title">内置像素咪</div>
+        <div class="tl-pose-grid">
+          ${poses.map(({name}, i) => `<button type="button" data-pose="${i}"><canvas width="220" height="220" aria-hidden="true"></canvas><span>${name}</span></button>`).join('')}
+        </div>
+        <div class="tl-pose-sec-title tl-slot-sec-head">
+          <span>我的立牌槽位 (<b data-pixel="slot-count">0</b>/${MAX_SLOTS})</span>
+          <small>已存 IndexedDB</small>
+        </div>
+        <div class="tl-slot-grid" data-pixel="slot-grid"></div>
       </div>
       <div class="tl-pixel-field">
         <canvas width="${size}" height="${size}" data-mood="${mood}" role="img" aria-label="可拖动的三花像素咪，点耳朵、脸、蝴蝶结或铃铛查看分类"></canvas>
@@ -674,10 +1014,13 @@
   function bindCatFigurineInteractions(stage, onSelect) {
     const canvas = stage.querySelector('.tl-pixel-field canvas'), render = renderer(canvas);
     const choose = stage.querySelector('[data-pixel="choose"]'), list = stage.querySelector('.tl-pose-list');
-    const models = [...list.querySelectorAll('button')];
+    const models = [...list.querySelectorAll('[data-pose]')];
+    const slotGrid = stage.querySelector('[data-pixel="slot-grid"]');
+    const slotCountEl = stage.querySelector('[data-pixel="slot-count"]');
     const pick = stage.querySelector('input'), note = stage.querySelector('.tl-pixel-note');
-    const replay = stage.querySelector('[data-pixel="replay"]'), reset = stage.querySelector('[data-pixel="reset"]');
+    const replay = stage.querySelector('[data-pixel="replay"]');
     const bg = stage.querySelector('[data-pixel="background"]');
+    const imgStyleBtn = stage.querySelector('[data-pixel="imgstyle"]');
     const upload = stage.querySelector('[data-pixel="import"]');
     const tags = [...stage.querySelectorAll('.tl-callout')];
     const motion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -689,7 +1032,7 @@
     let paused = preference === null ? (mobile.matches || motion.matches) : preference === 'true';
     const controller = new AbortController();
     const listen = (el, name, fn) => el.addEventListener(name, fn, { signal:controller.signal });
-    let job = 0, messageTimer, animation, last = 0, start = -Infinity, lastInteract = performance.now();
+    let job = 0, messageTimer, animation, last = 0, start = -Infinity, lastInteract = performance.now(), pokeAt = -Infinity;
     let drag, bright = 0, yaw = 0, pitch = 0, look = 0, target = 0, hold = 0;
     const label = canvas.getAttribute('aria-label');
     function notify(text) {
@@ -703,9 +1046,10 @@
     function animate(now) {
       animation = 0;
       if (document.hidden || !canvas.isConnected || stage.closest('.tl-view-overview.is-hidden')) return;
-      const active = drag || now-start < 1450;
+      const useStandee = Boolean(picture && imgStyle === 'standee' && picture.standee);
+      const active = drag || now - start < 1450 || (useStandee && now - pokeAt < 800);
       const resting = mobile.matches && !active && (now - lastInteract > 8000);
-      const interval = mobile.matches ? (active ? 32 : resting ? 140 : 82) : (active ? 16 : 40);
+      const interval = mobile.matches ? (active ? 24 : resting ? 110 : 50) : (active ? 16 : 36);
       if (now-last >= interval || !last || (paused && !drag)) {
         const dt = Math.min(0.1,(now-last)/1000);
         last = now;
@@ -716,11 +1060,15 @@
           pitch += ((picture || pose ? 0 : 0.09) - pitch)*ease;
         }
         look += (target-look)*0.24;
-        render.clear();
-        if (picture) paintImage(render, time, yaw, pitch, paused ? 1 : (now-start)/1450);
-        else if (pose) paintPose(render, pose, canvas.dataset.mood, time, yaw, pitch, look, bright);
-        else paintKitten(render, canvas.dataset.mood, time, yaw, pitch, look, bright);
-        render.finish(!picture, time);
+        if (useStandee) {
+          paintStandee(canvas, canvas.dataset.mood, time, yaw, pitch, look, (now - pokeAt) / 1000);
+        } else {
+          render.clear();
+          if (picture) paintImage(render, time, yaw, pitch, paused ? 1 : (now-start)/1450);
+          else if (pose) paintPose(render, pose, canvas.dataset.mood, time, yaw, pitch, look, bright);
+          else paintKitten(render, canvas.dataset.mood, time, yaw, pitch, look, bright);
+          render.finish(!picture, time);
+        }
       }
       if (!paused) animation = requestAnimationFrame(animate);
     }
@@ -730,31 +1078,103 @@
     function changeMode(assemble) {
       lastInteract = performance.now();
       last = look = target = 0;
+      const useStandee = Boolean(picture && imgStyle === 'standee' && picture.standee);
+      const targetDim = useStandee ? hdSize : size;
+      if (canvas.width !== targetDim || canvas.height !== targetDim) {
+        canvas.width = canvas.height = targetDim;
+      }
       motionBtn.textContent = paused ? '播放' : '静止';
       motionBtn.setAttribute('aria-pressed', String(paused));
       stage.classList.toggle('tl-has-image', !!picture);
+      stage.classList.toggle('tl-hd-standee', useStandee);
 
-      choose.hidden = !!picture;
-      choose.querySelector('strong').textContent = poses[pose].name;
-      models.forEach((btn,i) => btn.setAttribute('aria-pressed',String(i===pose)));
+      choose.hidden = false;
+      const curSlot = picture && activeSlotId ? galleryCache.find(s => s.id === activeSlotId) : null;
+      choose.querySelector('span').textContent = picture ? '立牌' : '换咪';
+      choose.querySelector('strong').textContent = picture ? (curSlot?.name || '自定义图') : poses[pose].name;
+      models.forEach((btn,i) => btn.setAttribute('aria-pressed', String(!picture && i===pose)));
       toggleList(false);
       stage.querySelector('.tl-pixel-hint').hidden = !!picture;
-      replay.hidden = !picture || paused;
-      reset.hidden = !picture;
-      bg.hidden = !picture?.background;
+      imgStyleBtn.hidden = !picture || !picture.standee;
+      imgStyleBtn.textContent = useStandee ? '切像素' : '切立牌';
+      replay.hidden = !picture || paused || useStandee;
+      bg.hidden = !picture?.background && !picture?.hdBackground;
       bg.textContent = picture?.keep ? '自动去底' : '保留原底';
-      upload.querySelector('span').textContent = picture ? '换图' : '导入图片';
-      canvas.setAttribute('aria-label', picture ? '像素粒子图，轻点重新聚合，拖动旋转' : pose ? poses[pose].name + '，点左右耳、脸、配饰或身体查看分类' : label);
+      upload.querySelector('span').textContent = picture ? '+新槽' : '导入图片';
+      canvas.setAttribute('aria-label', useStandee ? '高清 3D 亚克力立牌，拖动旋转，轻点 Q 弹互动' : picture ? '像素粒子图，轻点重新聚合，拖动旋转' : pose ? poses[pose].name + '，点左右耳、脸、配饰或身体查看分类' : label);
       start = assemble && !paused ? performance.now() : -Infinity;
+      if (useStandee && assemble) pokeAt = performance.now();
       yaw = picture || pose ? 0 : -0.16;
       pitch = picture || pose ? 0 : 0.09;
       refresh();
     }
+    function renderGallerySlots() {
+      if (!slotGrid) return;
+      if (slotCountEl) slotCountEl.textContent = String(galleryCache.length);
+      const cards = galleryCache.map(slot => {
+        const isActive = Boolean(picture && activeSlotId === slot.id);
+        const safeName = String(slot.name || '立牌').replace(/[<>&"]/g, '');
+        return `
+          <div class="tl-slot-card ${isActive ? 'is-active' : ''}" data-slot-id="${slot.id}">
+            <button type="button" class="tl-slot-pick" data-slot-pick="${slot.id}" aria-pressed="${isActive}" title="切换到「${safeName}」">
+              <img src="${slot.dataUrl}" alt="${safeName}" loading="lazy" />
+              <span>${safeName}</span>
+            </button>
+            <button type="button" class="tl-slot-del" data-slot-del="${slot.id}" title="删除此槽位">×</button>
+          </div>
+        `;
+      }).join('');
+      const addCard = galleryCache.length < MAX_SLOTS
+        ? `<button type="button" class="tl-slot-add" data-slot-add title="导入新图片并存为一个新槽位"><span>+</span><small>导入新槽</small></button>`
+        : '';
+      slotGrid.innerHTML = cards + addCard;
+
+      slotGrid.querySelectorAll('[data-slot-pick]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const slot = galleryCache.find(s => s.id === btn.dataset.slotPick);
+          if (!slot) return;
+          const ticket = ++job;
+          try {
+            const res = await sample(slot.dataUrl);
+            if (ticket !== job) return;
+            imgStyle = slot.style === 'voxel' ? 'voxel' : 'standee';
+            picture = sculpt(res, slot.keep === true);
+            persistActiveSlotId(slot.id);
+            changeMode(true);
+          } catch {
+            notify('读取槽位失败');
+          }
+        });
+      });
+
+      slotGrid.querySelectorAll('[data-slot-del]').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const id = btn.dataset.slotDel;
+          await idbDeleteSlot(id);
+          if (activeSlotId === id) {
+            picture = null;
+            persistActiveSlotId(null);
+            changeMode(false);
+          }
+          renderGallerySlots();
+          notify('已删除该立牌槽位');
+        });
+      });
+
+      slotGrid.querySelector('[data-slot-add]')?.addEventListener('click', () => {
+        toggleList(false);
+        pick.click();
+      });
+    }
+
     let painted = false;
     function toggleList(show) {
       list.hidden = !show;
       choose.setAttribute('aria-expanded',String(show));
-      if (!show || painted) return;
+      if (!show) return;
+      renderGallerySlots();
+      if (painted) return;
       models.forEach((btn,i) => {
         // Cache only detached thumbnails, not the panel and its listeners.
         if (!poses[i].thumbnail) {
@@ -784,6 +1204,8 @@
     });
     models.forEach((btn,i) => listen(btn,'click', () => {
       pose = i;
+      picture = null;
+      persistActiveSlotId(null);
       try { localStorage.setItem(poseKey,String(i)); } catch { /* session only */ }
       changeMode(false);
       choose.focus({ preventScroll:true });
@@ -838,7 +1260,22 @@
       hold = performance.now()+760;
       if (moved && paused) refresh();
       if (!moved && e.type === 'pointerup') {
-        if (picture) changeMode(true);
+        if (picture && imgStyle === 'standee' && picture.standee) {
+          pokeAt = performance.now();
+          lastInteract = pokeAt;
+          if (paused) {
+            // Even when idle animation is paused, play a quick Q-bounce burst
+            let step = 0;
+            const burst = (now) => {
+              if (!canvas.isConnected || !picture?.standee || imgStyle !== 'standee') return;
+              paintStandee(canvas, canvas.dataset.mood, 0, yaw, pitch, 0, (now - pokeAt) / 1000);
+              if (now - pokeAt < 750 && ++step < 45) requestAnimationFrame(burst);
+            };
+            requestAnimationFrame(burst);
+          } else {
+            refresh();
+          }
+        } else if (picture) changeMode(true);
         else if (zone) onSelect(zones[zone]);
       }
     }
@@ -858,54 +1295,95 @@
       try { localStorage.setItem(motionKey, preference); } catch { /* optional */ }
       changeMode(!paused && !!picture);
     });
-    function save() {
-      try { localStorage.setItem(storageKey, JSON.stringify({ png:picture.png, keep:picture.keep })); }
-      catch { notify('浏览器无法保存，本次打开期间有效'); }
+    async function saveCurrentSlotMeta() {
+      if (!picture || !activeSlotId) return;
+      const existing = galleryCache.find(s => s.id === activeSlotId);
+      if (!existing) return;
+      await idbPutSlot({ ...existing, keep: Boolean(picture.keep), style: imgStyle });
     }
+    listen(imgStyleBtn, 'click', () => {
+      imgStyle = imgStyle === 'standee' ? 'voxel' : 'standee';
+      try { localStorage.setItem(imgStyleKey, imgStyle); } catch { /* optional */ }
+      changeMode(true);
+      void saveCurrentSlotMeta();
+    });
     listen(bg, 'click', () => {
       picture = sculpt(picture, !picture.keep);
       changeMode(true);
-      save();
+      void saveCurrentSlotMeta();
     });
     listen(replay, 'click', () => changeMode(true));
     listen(upload, 'click', () => pick.click());
-    listen(reset, 'click', () => {
-      job++;
-      picture = null;
-      changeMode(false);
-      notify('');
-      try { localStorage.removeItem(storageKey); } catch { /* private browsing */ }
-    });
     listen(pick, 'change', async () => {
       const file = pick.files[0];
       pick.value = '';
       if (!file) return;
       if (!/^image\/(png|jpeg|webp|gif|avif)$/.test(file.type)) return notify('请选 PNG、JPG、WebP、GIF 或 AVIF 图片');
       if (file.size > 16*1024*1024) return notify('图片太大，请选择 16 MB 以内的图片');
+      if (galleryCache.length >= MAX_SLOTS) {
+        return notify(`最多保存 ${MAX_SLOTS} 个立牌槽位，请先在列表里删掉一个旧槽`);
+      }
       const ticket = ++job, url = URL.createObjectURL(file);
       try {
         const result = await sample(url);
         if (ticket !== job) return;
         picture = sculpt(result);
+        const cleanName = (file.name || '').replace(/\.[^.]+$/, '').slice(0, 10) || `立牌 ${galleryCache.length + 1}`;
+        const slot = {
+          id: `slot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: cleanName,
+          dataUrl: result.hdPng || result.png,
+          keep: Boolean(picture.keep),
+          style: imgStyle,
+          createdAt: Date.now(),
+        };
+        const savedOk = await idbPutSlot(slot);
+        persistActiveSlotId(slot.id);
         changeMode(true);
-        notify('');
-        save();
+        notify(savedOk ? `已存为新槽位「${cleanName}」(共 ${galleryCache.length}/${MAX_SLOTS})` : '已加载（当前环境无法写入 IndexedDB）');
       } catch (err) {
         if (ticket === job) notify(err.message === 'empty' ? '图片全透明，请换一张' : '图片读取失败，请换一张');
       } finally { URL.revokeObjectURL(url); }
     });
     changeMode(false);
-    if (!picture) {
-      try {
-        const { png:saved, keep } = JSON.parse(localStorage.getItem(storageKey)) || {};
-        if (saved?.startsWith('data:image/png;base64,') && saved.length < 40000) {
-          const ticket = ++job;
-          sample(saved).then(result => {
-            if (ticket === job) { picture = sculpt(result, keep === true); changeMode(false); }
-          }).catch(() => { /* A broken thumbnail must not block the cat. */ });
+    // Load IndexedDB gallery slots (and auto-migrate any legacy localStorage image once)
+    (async () => {
+      const ticket = ++job;
+      galleryCache = await idbGetAllSlots();
+      if (!galleryCache.length) {
+        try {
+          const legacy = JSON.parse(localStorage.getItem(storageKey) || 'null');
+          if (legacy?.png?.startsWith('data:image/')) {
+            const migrated = {
+              id: `slot-migrated-${Date.now()}`,
+              name: '已存立牌',
+              dataUrl: legacy.png,
+              keep: legacy.keep === true,
+              style: imgStyle,
+              createdAt: Date.now(),
+            };
+            await idbPutSlot(migrated);
+            persistActiveSlotId(migrated.id);
+            localStorage.removeItem(storageKey);
+          }
+        } catch { /* ignore */ }
+      }
+      if (ticket !== job) return;
+      if (!picture && activeSlotId) {
+        const target = galleryCache.find(s => s.id === activeSlotId);
+        if (target?.dataUrl) {
+          try {
+            const res = await sample(target.dataUrl);
+            if (ticket !== job) return;
+            imgStyle = target.style === 'voxel' ? 'voxel' : 'standee';
+            picture = sculpt(res, target.keep === true);
+            changeMode(false);
+          } catch { /* ignore corrupted slot */ }
         }
-      } catch { /* storage disabled */ }
-    }
+      } else if (picture) {
+        changeMode(false);
+      }
+    })();
     return () => {
       job++;
       controller.abort();
@@ -913,5 +1391,20 @@
       clearTimeout(messageTimer);
     };
   }
-  globalThis.STTokenLensCat = { buildCatFigurineHTML, bindCatFigurineInteractions };
+  globalThis.STTokenLensCat = { buildCatFigurineHTML, bindCatFigurineInteractions, loadDemoImage: async (dataUrl, name = '示例立牌') => {
+    const res = await sample(dataUrl);
+    picture = sculpt(res);
+    imgStyle = 'standee';
+    const existing = galleryCache.find(s => s.name === name);
+    const slot = existing || {
+      id: `slot-demo-${Date.now()}`,
+      name,
+      dataUrl: res.hdPng || res.png,
+      keep: false,
+      style: 'standee',
+      createdAt: Date.now(),
+    };
+    await idbPutSlot(slot);
+    persistActiveSlotId(slot.id);
+  } };
 })();

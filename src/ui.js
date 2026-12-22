@@ -135,8 +135,9 @@ function renderRegexPreviewHtml(text, findRegex, mode = 'diff') {
 }
 
 /**
- * Render an inline diff between original `rawText` and regex-filtered `sentText`
- * (used to inspect what already-active prompt-only regexes stripped out).
+ * Render an exact character-level diff between original `rawText` and
+ * regex-filtered `sentText` so inline removals (e.g. a comment inside a
+ * paragraph) highlight ONLY the stripped characters and never mis-mark intact prose.
  */
 function renderStrippedDiffHtml(rawText, sentText, mode = 'diff') {
   const raw = String(rawText || '');
@@ -147,37 +148,94 @@ function renderStrippedDiffHtml(rawText, sentText, mode = 'diff') {
   }
   if (raw === sent) return '<span class="tl-diff-ctx">（本楼未被后端正则修改）</span>';
 
-  // Anchor matching on non-empty chunks of `sent` inside `raw` to pinpoint removed blocks
-  const sentLines = sent.split('\n').filter(l => l.trim().length > 0);
   const removedRanges = [];
-  let pos = 0;
-  for (const line of sentLines) {
-    const found = raw.indexOf(line, pos);
-    if (found === -1) continue;
-    if (found > pos) {
-      const gap = raw.slice(pos, found);
-      if (gap.trim().length > 0) removedRanges.push([pos, found]);
+  let ri = 0;
+  let si = 0;
+
+  while (ri < raw.length && si < sent.length) {
+    // Advance while characters match identically (intact prose)
+    if (raw[ri] === sent[si]) {
+      ri++;
+      si++;
+      continue;
     }
-    pos = found + line.length;
+
+    // Mismatch: try to re-sync `sent[si..]` inside `raw[ri..]` (pure deletion case)
+    let matchedRaw = -1;
+    let matchedSent = si;
+    const tryLens = [24, 14, 8, 4];
+
+    for (const len of tryLens) {
+      if (si + len > sent.length) continue;
+      const anchor = sent.slice(si, si + len);
+      const idx = raw.indexOf(anchor, ri);
+      if (idx !== -1) {
+        matchedRaw = idx;
+        break;
+      }
+    }
+
+    // If tail of `sent` is shorter than 4 chars, try exact remaining tail
+    if (matchedRaw === -1 && sent.length - si > 0 && sent.length - si < 4) {
+      const idx = raw.indexOf(sent.slice(si), ri);
+      if (idx !== -1) matchedRaw = idx;
+    }
+
+    // Replacement case (regex replaced text with different text rather than empty string):
+    // scan ahead in `sent` for the next anchor that exists in `raw`.
+    if (matchedRaw === -1) {
+      const maxScan = Math.min(sent.length, si + 400);
+      outer: for (let sTry = si + 1; sTry < maxScan; sTry++) {
+        const len = Math.min(12, sent.length - sTry);
+        if (len < 4) break;
+        const anchor = sent.slice(sTry, sTry + len);
+        const idx = raw.indexOf(anchor, ri);
+        if (idx !== -1 && idx - ri < 20000) {
+          matchedRaw = idx;
+          matchedSent = sTry;
+          break outer;
+        }
+      }
+    }
+
+    if (matchedRaw !== -1) {
+      if (matchedRaw > ri) {
+        const chunk = raw.slice(ri, matchedRaw);
+        if (chunk.trim().length > 0) removedRanges.push([ri, matchedRaw]);
+      }
+      ri = matchedRaw;
+      si = matchedSent;
+    } else {
+      // Could not re-sync further; remaining raw tail was removed/replaced
+      if (raw.slice(ri).trim().length > 0) removedRanges.push([ri, raw.length]);
+      ri = raw.length;
+      break;
+    }
   }
-  if (pos < raw.length && raw.slice(pos).trim().length > 0) {
-    removedRanges.push([pos, raw.length]);
+
+  // Trailing characters left in `raw` after `sent` ended
+  if (ri < raw.length && raw.slice(ri).trim().length > 0) {
+    removedRanges.push([ri, raw.length]);
   }
-  if (!removedRanges.length) {
-    // Fallback: common prefix / suffix diff
-    let p = 0;
-    while (p < raw.length && p < sent.length && raw[p] === sent[p]) p++;
-    let sRaw = raw.length, sSent = sent.length;
-    while (sRaw > p && sSent > p && raw[sRaw - 1] === sent[sSent - 1]) { sRaw--; sSent--; }
-    if (sRaw > p) removedRanges.push([p, sRaw]);
+
+  // Merge adjacent removed ranges separated only by whitespace
+  const merged = [];
+  for (const [s, e] of removedRanges) {
+    const prev = merged[merged.length - 1];
+    if (prev && raw.slice(prev[1], s).trim().length === 0) {
+      prev[1] = e;
+    } else {
+      merged.push([s, e]);
+    }
   }
-  if (!removedRanges.length) return esc(truncateMiddle(sent, 800));
+
+  if (!merged.length) return '<span class="tl-diff-ctx">（仅移除了多余空白换行，正文无变化）</span>';
 
   const CTX = 55;
   const out = [];
   let cursor = 0;
-  for (let i = 0; i < Math.min(removedRanges.length, 16); i++) {
-    const [s, e] = removedRanges[i];
+  for (let i = 0; i < Math.min(merged.length, 20); i++) {
+    const [s, e] = merged[i];
     if (s > cursor) {
       const gap = raw.slice(cursor, s);
       if (i === 0 && gap.length > CTX) {

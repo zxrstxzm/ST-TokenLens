@@ -173,6 +173,7 @@
       <button class="theme-btn" data-set-theme="light">浅霜</button>
       <button class="theme-btn" data-set-theme="celadon">雾墨青</button>
       <button class="theme-btn" data-set-theme="rose">蔷薇浅</button>
+      <button class="theme-btn" id="demo-standee-btn" title="加载内置示例角色立绘体验高清 3D 亚克力立牌">✨ 试看高清立牌</button>
       <button class="theme-btn" id="reopen-btn" style="display:none;">重新打开</button>
     </div>
   </div>
@@ -659,6 +660,45 @@
       });
     });
     document.getElementById('reopen-btn').addEventListener('click', mountWindow);
+    document.getElementById('demo-standee-btn').addEventListener('click', async () => {
+      // Synthesize a clean anime chibi character SVG as demo PNG so user can test HD standee in 1 click
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="360" viewBox="0 0 320 360">
+        <defs>
+          <linearGradient id="hair" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#3b3561"/><stop offset="100%" stop-color="#1e1b38"/></linearGradient>
+          <linearGradient id="coat" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#818cf8"/><stop offset="100%" stop-color="#4f46e5"/></linearGradient>
+          <linearGradient id="skin" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#fff1e6"/><stop offset="100%" stop-color="#fde0cc"/></linearGradient>
+        </defs>
+        <!-- Back hair -->
+        <path d="M88,125 C65,175 68,265 92,310 L228,310 C252,265 255,175 232,125 Z" fill="url(#hair)"/>
+        <!-- Body / Cape -->
+        <path d="M104,218 C82,250 76,315 92,338 L228,338 C244,315 238,250 216,218 Z" fill="url(#coat)" stroke="#e0e7ff" stroke-width="3"/>
+        <path d="M132,218 L160,268 L188,218 Z" fill="#ffffff"/>
+        <path d="M148,238 L160,256 L172,238 L160,232 Z" fill="#f472b6"/>
+        <!-- Head -->
+        <ellipse cx="160" cy="146" rx="68" ry="64" fill="url(#skin)"/>
+        <!-- Cat-ear hairclips -->
+        <path d="M98,92 L114,54 L138,84 Z" fill="#f472b6" stroke="#fff" stroke-width="3"/>
+        <path d="M222,92 L206,54 L182,84 Z" fill="#38bdf8" stroke="#fff" stroke-width="3"/>
+        <!-- Front hair & bangs -->
+        <path d="M90,142 C88,82 122,58 160,58 C198,58 232,82 230,142 C222,115 206,105 196,128 C186,104 170,100 160,126 C150,100 134,104 124,128 C114,105 98,115 90,142 Z" fill="url(#hair)"/>
+        <!-- Glossy anime eyes -->
+        <ellipse cx="132" cy="154" rx="13" ry="15" fill="#231f42"/>
+        <ellipse cx="188" cy="154" rx="13" ry="15" fill="#231f42"/>
+        <ellipse cx="132" cy="160" rx="9" ry="7" fill="#6366f1"/>
+        <ellipse cx="188" cy="160" rx="9" ry="7" fill="#6366f1"/>
+        <circle cx="127" cy="148" r="4.5" fill="#fff"/><circle cx="136" cy="160" r="2.2" fill="#fff"/>
+        <circle cx="183" cy="148" r="4.5" fill="#fff"/><circle cx="192" cy="160" r="2.2" fill="#fff"/>
+        <!-- Blush & cute smile -->
+        <ellipse cx="110" cy="172" rx="10" ry="5.5" fill="#f472b6" opacity="0.45"/>
+        <ellipse cx="210" cy="172" rx="10" ry="5.5" fill="#f472b6" opacity="0.45"/>
+        <path d="M151,176 Q160,185 169,176" fill="none" stroke="#8a5a5a" stroke-width="2.8" stroke-linecap="round"/>
+      </svg>`;
+      const dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+      await globalThis.STTokenLensCat.loadDemoImage(dataUrl);
+      state.view = 'overview';
+      render();
+      showToast('已切到高清 3D 亚克力立牌！拖动可看立体厚边，轻点人物会 Q 弹，也可点「导入图片」换自己的图～');
+    });
     window.addEventListener('resize', () => {
       const win = document.getElementById('st-tokenlens-window');
       if (win) applyGeometry(win);

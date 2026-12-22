@@ -24,6 +24,27 @@
 
 ## 安装方式
 
+### 方式一：酒馆内一键安装（推荐）
+
+打开 SillyTavern → 右上角 **扩展（Extensions）** → **安装扩展（Install extension）**，粘贴以下任一仓库地址，安装后刷新页面即可：
+
+- **国内镜像源（直连免梯子，三选一）**：
+  ```text
+  https://gh-proxy.org/https://github.com/zxrstxzm/ST-TokenLens.git
+  ```
+  ```text
+  https://hk.gh-proxy.org/https://github.com/zxrstxzm/ST-TokenLens.git
+  ```
+  ```text
+  https://edgeone.gh-proxy.org/https://github.com/zxrstxzm/ST-TokenLens.git
+  ```
+- **GitHub 官方源（有梯子推荐）**：
+  ```text
+  https://github.com/zxrstxzm/ST-TokenLens.git
+  ```
+
+### 方式二：手动安装
+
 将整个 `ST-TokenLens` 文件夹复制到 SillyTavern 的第三方扩展目录中，然后刷新页面即可：
 
 ```text

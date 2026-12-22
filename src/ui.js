@@ -966,13 +966,26 @@ export class TokenLensUI {
       } else if (this.state.customRegexInput.trim()) {
         customPreviewHtml = `<div class="tl-audit-warn">正则语法无效，请检查括号或转义符</div>`;
       }
+      const quickPresets = [
+        { name: '<!-- 注释 -->', val: '/<!--[\\s\\S]*?-->/g' },
+        { name: '<-! 注释 >', val: '/<-![\\s\\S]*?>/g' },
+        { name: '<!- 注释 ->', val: '/<!-[\\s\\S]*?->/g' },
+        { name: '<thinking>', val: '/<think(?:ing)?\\b[\\s\\S]*?<\\/think(?:ing)?>/gi' },
+        { name: '<details>', val: '/<details\\b[\\s\\S]*?<\\/details>/gi' },
+        { name: '<image>', val: '/<image\\b[\\s\\S]*?<\\/image>/gi' },
+        { name: '【OOC】', val: '/【OOC[\\s\\S]*?】/gi' },
+      ];
       parts.push(`
         <div class="tl-preview-drawer tl-custom-rx-box">
           <div class="tl-custom-rx-row">
-            <input type="text" class="tl-search" data-tl-custom-rx-input value="${esc(this.state.customRegexInput)}" placeholder="输入标签名(如 mise-en-scene) 或 /正则/gi" />
+            <input type="text" class="tl-search" data-tl-custom-rx-input value="${esc(this.state.customRegexInput)}" placeholder="输入标签名(如 mise-en-scene) 或点下方模板" />
             <button type="button" class="tl-btn tl-btn-primary tl-leak-btn" data-tl-apply-custom-rx ${parsed ? '' : 'disabled'}>
               <i class="fa-solid fa-plus"></i><span>合并屏蔽</span>
             </button>
+          </div>
+          <div class="tl-rx-chip-row">
+            <span class="tl-rx-label">常用模板：</span>
+            ${quickPresets.map(p => `<button type="button" class="tl-floor-pill" data-tl-preset-rx="${esc(p.val)}">${esc(p.name)}</button>`).join('')}
           </div>
           ${customPreviewHtml}
         </div>
@@ -1214,6 +1227,12 @@ export class TokenLensUI {
     listEl.querySelectorAll('[data-tl-custom-mode]').forEach(btn => {
       btn.addEventListener('click', () => {
         this.state.customRegexMode = btn.dataset.tlCustomMode;
+        this.renderDetailList();
+      });
+    });
+    listEl.querySelectorAll('[data-tl-preset-rx]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.state.customRegexInput = btn.dataset.tlPresetRx || '';
         this.renderDetailList();
       });
     });

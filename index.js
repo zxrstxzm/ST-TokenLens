@@ -226,7 +226,7 @@ function injectExtensionsMenuButton() {
 }
 
 /**
- * Add compact settings drawer in Extensions panel.
+ * Add ST-FuYu-style adaptive jelly settings drawer in Extensions panel.
  */
 function injectExtensionSettingsPanel() {
   const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
@@ -240,23 +240,98 @@ function injectExtensionSettingsPanel() {
       <b>Token 透视镜 (TokenLens)</b>
       <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
     </div>
-    <div class="inline-drawer-content" style="padding:8px 4px;display:none;">
-      <p style="font-size:12.5px;opacity:0.8;margin:0 0 8px;">
-        拆解每条消息与当前待发送上下文的精确 Token 占用（预设 / 世界书 / 扩展与脚本注入 / 角色卡 / 聊天记录），支持原地开关、编辑保存与一键跳转原生位置。
-      </p>
-      <div style="display:flex;flex-wrap:wrap;gap:6px;">
-        <button type="button" class="menu_button" id="tl-open-live-btn">
-          <i class="fa-solid fa-magnifying-glass-chart"></i> 打开实时透视镜
-        </button>
-        <button type="button" class="menu_button" id="tl-unmute-all-btn">
-          <i class="fa-solid fa-volume-high"></i> 恢复所有静音注入
-        </button>
-        <button type="button" class="menu_button" id="tl-clear-snaps-btn">
-          <i class="fa-solid fa-trash-can"></i> 清空历史快照缓存
-        </button>
+    <div class="inline-drawer-content" style="display:none;">
+      <div class="tl-jelly-panel">
+        <div class="tl-jelly-head">
+          <div class="tl-jelly-brand">
+            <div class="tl-jelly-logo" aria-hidden="true">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 10V5.5c0-.9 1-1.4 1.7-.9L9.8 7h4.4l3.1-2.4c.7-.5 1.7 0 1.7.9V10c1 1.3 1.5 2.8 1.5 4.4 0 3.7-3.6 6.6-8.5 6.6S3.5 18.1 3.5 14.4C3.5 12.8 4 11.3 5 10Z"/>
+                <circle cx="9.2" cy="13.5" r="1" fill="currentColor" stroke="none"/>
+                <circle cx="14.8" cy="13.5" r="1" fill="currentColor" stroke="none"/>
+                <path d="M10.5 16.5c.9.7 2.1.7 3 0"/>
+              </svg>
+            </div>
+            <div class="tl-jelly-title-wrap">
+              <div class="tl-jelly-title-line">
+                <span class="tl-jelly-title">Token 透视镜</span>
+                <span class="tl-jelly-ver">v1.2.0</span>
+              </div>
+              <div class="tl-jelly-sub">by 克制 · 实发拆解 / 原地开关 / 正则体检</div>
+            </div>
+          </div>
+          <span class="tl-jelly-status">
+            <span class="tl-jelly-dot"></span>
+            <span>运行中</span>
+          </span>
+        </div>
+
+        <div class="tl-jelly-list">
+          <div class="tl-jelly-row">
+            <div class="tl-jelly-row-left">
+              <div class="tl-jelly-ico">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M8.5 11h5M11 8.5v5"/>
+                </svg>
+              </div>
+              <div class="tl-jelly-text">
+                <div class="tl-jelly-name">实时待发透视镜</div>
+                <div class="tl-jelly-desc">查看预设、世界书、注入与聊天记录的实发占比</div>
+              </div>
+            </div>
+            <button type="button" class="tl-jelly-pill tl-jelly-pill-primary" id="tl-open-live-btn">打开</button>
+          </div>
+
+          <div class="tl-jelly-row">
+            <div class="tl-jelly-row-left">
+              <div class="tl-jelly-ico">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.8 5.8a9 9 0 0 1 0 12.4"/>
+                </svg>
+              </div>
+              <div class="tl-jelly-text">
+                <div class="tl-jelly-name">静音注入管理</div>
+                <div class="tl-jelly-desc" id="tl-muted-desc">一键恢复所有在面板内临时静音的扩展注入</div>
+              </div>
+            </div>
+            <button type="button" class="tl-jelly-pill" id="tl-unmute-all-btn">全部恢复</button>
+          </div>
+
+          <div class="tl-jelly-row">
+            <div class="tl-jelly-row-left">
+              <div class="tl-jelly-ico">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 11v6M14 11v6"/>
+                </svg>
+              </div>
+              <div class="tl-jelly-text">
+                <div class="tl-jelly-name">历史实发快照</div>
+                <div class="tl-jelly-desc" id="tl-snaps-desc">当前已缓存 ${state.snapshots.size} 条楼层实发快照</div>
+              </div>
+            </div>
+            <button type="button" class="tl-jelly-pill" id="tl-clear-snaps-btn">清空缓存</button>
+          </div>
+        </div>
       </div>
     </div>
   `;
+
+  const syncCounts = () => {
+    const mutedCount = Object.keys(getPluginSettings().mutedExtensions || {}).length;
+    const mutedEl = wrapper.querySelector('#tl-muted-desc');
+    if (mutedEl) {
+      mutedEl.textContent = mutedCount > 0
+        ? `当前有 ${mutedCount} 项扩展注入处于静音状态`
+        : '当前无静音项，可随时一键恢复';
+    }
+    const snapsEl = wrapper.querySelector('#tl-snaps-desc');
+    if (snapsEl) {
+      snapsEl.textContent = `当前已缓存 ${state.snapshots.size} 条楼层实发快照`;
+    }
+  };
+
+  wrapper.querySelector('.inline-drawer-toggle')?.addEventListener('click', syncCounts);
+  syncCounts();
 
   wrapper.querySelector('#tl-open-live-btn').addEventListener('click', () => {
     void state.ui?.open({ mesId: null });
@@ -283,6 +358,7 @@ function injectExtensionSettingsPanel() {
       delete muted[k];
     }
     savePluginSettings();
+    syncCounts();
     window.toastr?.success?.(`已恢复 ${keys.length} 项扩展注入`, 'Token透视镜');
   });
 
@@ -290,6 +366,7 @@ function injectExtensionSettingsPanel() {
     state.snapshots.clear();
     try { localStorage.removeItem(SNAPSHOT_STORAGE_KEY); } catch { /* ignore */ }
     scanAllMessages();
+    syncCounts();
     window.toastr?.success?.('已清空所有历史消息快照缓存', 'Token透视镜');
   });
 

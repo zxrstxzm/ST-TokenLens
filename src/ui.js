@@ -7,7 +7,7 @@
 
 import { CATEGORY_META, collectBreakdown } from './collector.js';
 import { countTokens } from './tokenizer.js';
-import { toggleItem, saveItemContent, jumpToNative, createPromptOnlyRegex } from './actions.js';
+import { toggleItem, saveItemContent, jumpToNative, createPromptOnlyRegex, jumpToRegexPanel } from './actions.js';
 import './catFigurine.js';
 const { buildCatFigurineHTML, bindCatFigurineInteractions } = globalThis.STTokenLensCat;
 
@@ -53,6 +53,151 @@ function getViewportRect() {
   return { width, height, safeTop, safeBottom, safeSide };
 }
 
+function parseRegexLiteral(str) {
+  const m = String(str || '').match(/^\/([\s\S]+)\/([gimsuy]*)$/);
+  try {
+    if (m) {
+      const flags = m[2].includes('g') ? m[2] : `${m[2]}g`;
+      return new RegExp(m[1], flags);
+    }
+    return new RegExp(String(str || ''), 'g');
+  } catch {
+    return null;
+  }
+}
+
+function truncateMiddle(str, max = 260) {
+  if (str.length <= max) return str;
+  const head = Math.floor(max * 0.62);
+  const tail = max - head;
+  return `${str.slice(0, head)}\n…（省略 ${str.length - max} 字）…\n${str.slice(-tail)}`;
+}
+
+/**
+ * Render an inline before/after preview for a candidate regex on a message string.
+ * mode === 'diff': shows context snippets with matched blocks highlighted in red strikethrough.
+ * mode === 'after': shows the cleaned text that will actually be sent to the AI.
+ */
+function renderRegexPreviewHtml(text, findRegex, mode = 'diff') {
+  const re = parseRegexLiteral(findRegex);
+  if (!re) return `<span class="tl-diff-ctx">无法解析正则：${esc(findRegex)}</span>`;
+  const str = String(text || '');
+
+  if (mode === 'after') {
+    const cleaned = str.replace(re, '').replace(/\n{3,}/g, '\n\n').trim();
+    if (!cleaned) return '<span class="tl-diff-ctx">（过滤后此楼正文为空）</span>';
+    const shown = cleaned.length > 1400 ? `${cleaned.slice(0, 1400)}\n…（后略 ${cleaned.length - 1400} 字）` : cleaned;
+    return esc(shown);
+  }
+
+  // mode === 'diff': locate all matches and show context around each
+  const ranges = [];
+  let m;
+  re.lastIndex = 0;
+  while ((m = re.exec(str)) !== null) {
+    if (m[0].length === 0) { re.lastIndex++; continue; }
+    ranges.push([m.index, m.index + m[0].length]);
+    if (ranges.length >= 20) break;
+  }
+  if (!ranges.length) return '<span class="tl-diff-ctx">（本楼无匹配项）</span>';
+
+  const CTX = 60;
+  const out = [];
+  let cursor = 0;
+  for (let i = 0; i < ranges.length; i++) {
+    const [s, e] = ranges[i];
+    if (s > cursor) {
+      const gap = str.slice(cursor, s);
+      if (i === 0 && gap.length > CTX) {
+        out.push(`<span class="tl-diff-ellipsis">…前略 ${gap.length - CTX} 字…\n</span>`);
+        out.push(esc(gap.slice(-CTX)));
+      } else if (gap.length > CTX * 2 + 12) {
+        out.push(esc(gap.slice(0, CTX)));
+        out.push(`<span class="tl-diff-ellipsis">\n…中间保留 ${gap.length - CTX * 2} 字…\n</span>`);
+        out.push(esc(gap.slice(-CTX)));
+      } else {
+        out.push(esc(gap));
+      }
+    }
+    out.push(`<mark class="tl-diff-del">${esc(truncateMiddle(str.slice(s, e), 260))}</mark>`);
+    cursor = e;
+  }
+  if (cursor < str.length) {
+    const tail = str.slice(cursor);
+    if (tail.length > CTX) {
+      out.push(esc(tail.slice(0, CTX)));
+      out.push(`<span class="tl-diff-ellipsis">\n…后略 ${tail.length - CTX} 字…</span>`);
+    } else {
+      out.push(esc(tail));
+    }
+  }
+  return out.join('');
+}
+
+/**
+ * Render an inline diff between original `rawText` and regex-filtered `sentText`
+ * (used to inspect what already-active prompt-only regexes stripped out).
+ */
+function renderStrippedDiffHtml(rawText, sentText, mode = 'diff') {
+  const raw = String(rawText || '');
+  const sent = String(sentText || '');
+  if (mode === 'after') {
+    const shown = sent.length > 1400 ? `${sent.slice(0, 1400)}\n…（后略 ${sent.length - 1400} 字）` : sent;
+    return esc(shown || '（过滤后为空）');
+  }
+  if (raw === sent) return '<span class="tl-diff-ctx">（本楼未被后端正则修改）</span>';
+
+  // Anchor matching on non-empty chunks of `sent` inside `raw` to pinpoint removed blocks
+  const sentLines = sent.split('\n').filter(l => l.trim().length > 0);
+  const removedRanges = [];
+  let pos = 0;
+  for (const line of sentLines) {
+    const found = raw.indexOf(line, pos);
+    if (found === -1) continue;
+    if (found > pos) {
+      const gap = raw.slice(pos, found);
+      if (gap.trim().length > 0) removedRanges.push([pos, found]);
+    }
+    pos = found + line.length;
+  }
+  if (pos < raw.length && raw.slice(pos).trim().length > 0) {
+    removedRanges.push([pos, raw.length]);
+  }
+  if (!removedRanges.length) {
+    // Fallback: common prefix / suffix diff
+    let p = 0;
+    while (p < raw.length && p < sent.length && raw[p] === sent[p]) p++;
+    let sRaw = raw.length, sSent = sent.length;
+    while (sRaw > p && sSent > p && raw[sRaw - 1] === sent[sSent - 1]) { sRaw--; sSent--; }
+    if (sRaw > p) removedRanges.push([p, sRaw]);
+  }
+  if (!removedRanges.length) return esc(truncateMiddle(sent, 800));
+
+  const CTX = 55;
+  const out = [];
+  let cursor = 0;
+  for (let i = 0; i < Math.min(removedRanges.length, 16); i++) {
+    const [s, e] = removedRanges[i];
+    if (s > cursor) {
+      const gap = raw.slice(cursor, s);
+      if (i === 0 && gap.length > CTX) {
+        out.push(`<span class="tl-diff-ellipsis">…前略 ${gap.length - CTX} 字…\n</span>${esc(gap.slice(-CTX))}`);
+      } else if (gap.length > CTX * 2 + 12) {
+        out.push(`${esc(gap.slice(0, CTX))}<span class="tl-diff-ellipsis">\n…保留 ${gap.length - CTX * 2} 字…\n</span>${esc(gap.slice(-CTX))}`);
+      } else {
+        out.push(esc(gap));
+      }
+    }
+    out.push(`<mark class="tl-diff-del">${esc(truncateMiddle(raw.slice(s, e), 260))}</mark>`);
+    cursor = e;
+  }
+  if (cursor < raw.length) {
+    const tail = raw.slice(cursor);
+    out.push(tail.length > CTX ? `${esc(tail.slice(0, CTX))}<span class="tl-diff-ellipsis">\n…后略 ${tail.length - CTX} 字…</span>` : esc(tail));
+  }
+  return out.join('');
+}
+
 export class TokenLensUI {
   constructor(runtime) {
     this.runtime = runtime;
@@ -70,6 +215,14 @@ export class TokenLensUI {
       heavyOnly: false,
       includeDisabled: false,
       expandedUid: null,
+      expandedFloorMode: 'sent', // 'sent' | 'diff'
+      previewLeakId: null,
+      previewSampleIdx: 0,
+      previewMode: 'diff', // 'diff' | 'after'
+      showFilteredDrawer: false,
+      filteredSampleIdx: 0,
+      filteredMode: 'diff',
+      lastCreatedRegex: null, // { id, scriptName }
       drafts: new Map(),
       loading: false,
       busyUids: new Set(),
@@ -523,7 +676,7 @@ export class TokenLensUI {
     }
 
     const totalDenom = Math.max(1, r.estimatedTotal);
-    const auditHtml = this.buildRegexAuditHTML(r.regexAudit, catId);
+    const auditHtml = this.buildRegexAuditHTML(r.regexAudit, catId) + this.buildInjectionAuditHTML(r.injectionAudit, catId);
 
     listEl.innerHTML = auditHtml + items.map(item => {
       const cat = CATEGORY_META[item.category] || CATEGORY_META.injection;
@@ -539,25 +692,44 @@ export class TokenLensUI {
       ` : '';
 
       const canEdit = item.editable || Boolean(item.rawContent);
+      const editSvg = item.editable
+        ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>'
+        : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>';
+      const jumpSvg = '<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg>';
       const editBtnHtml = canEdit ? `
-        <button type="button" class="tl-icon-btn ${isExpanded ? 'is-active' : ''}" data-tl-expand="${esc(item.uid)}" title="${item.editable ? '原地编辑' : '查看原文'}">
-          <i class="fa-solid ${item.editable ? 'fa-pen-to-square' : 'fa-eye'}"></i>
+        <button type="button" class="tl-icon-btn tl-action-btn ${isExpanded ? 'is-active' : ''}" data-tl-expand="${esc(item.uid)}" title="${item.editable ? '原地编辑' : '查看原文'}">
+          ${editSvg}
         </button>
       ` : '';
 
       const jumpBtnHtml = item.jumpable ? `
-        <button type="button" class="tl-icon-btn" data-tl-jump="${esc(item.uid)}" title="跳转原生位置">
-          <i class="fa-solid fa-arrow-up-right-from-square"></i>
+        <button type="button" class="tl-icon-btn tl-action-btn tl-action-jump" data-tl-jump="${esc(item.uid)}" title="跳转原生位置">
+          ${jumpSvg}
         </button>
       ` : '';
 
       const draftVal = this.state.drafts.has(item.uid) ? this.state.drafts.get(item.uid) : item.rawContent;
-      const statNote = item.subType === 'chat_message' && item.meta?.savedTokens > 0
+      const isFilteredFloor = item.subType === 'chat_message' && item.meta?.savedTokens > 0;
+      const showFloorDiff = isExpanded && isFilteredFloor && this.state.expandedFloorMode === 'diff';
+      const statNote = isFilteredFloor
         ? `实发 ${fmtNum(item.tokens)} t（原文 ${fmtNum(item.meta.rawTokens)} t · 正则已省 -${fmtNum(item.meta.savedTokens)} t）`
         : `原占 ${fmtNum(item.tokens)} t · ${draftVal.length} 字`;
+      const floorModeTabs = isFilteredFloor ? `
+        <div class="tl-seg-tabs">
+          <button type="button" class="tl-seg-tab ${!showFloorDiff ? 'is-active' : ''}" data-tl-floor-mode="sent">实发正文</button>
+          <button type="button" class="tl-seg-tab ${showFloorDiff ? 'is-active' : ''}" data-tl-floor-mode="diff">被删内容对比</button>
+        </div>
+      ` : '';
+      const injLeakBadge = item.meta?.leaks?.length
+        ? `<span class="tl-leak-inline-tag" title="该扩展注入仍含未排除标签">含残留标签 ${fmtShort(item.meta.leaks.reduce((s, l) => s + l.tokens, 0))}t</span>`
+        : '';
+      const editorBody = showFloorDiff
+        ? `<div class="tl-diff-box">${renderStrippedDiffHtml(item.meta.originalRaw, item.rawContent, 'diff')}</div>`
+        : `<textarea class="tl-textarea" data-tl-textarea="${esc(item.uid)}" ${item.editable ? '' : 'readonly'} rows="5">${esc(draftVal)}</textarea>`;
       const editorHtml = isExpanded ? `
         <div class="tl-editor">
-          <textarea class="tl-textarea" data-tl-textarea="${esc(item.uid)}" ${item.editable ? '' : 'readonly'} rows="5">${esc(draftVal)}</textarea>
+          ${floorModeTabs}
+          ${editorBody}
           <div class="tl-editor-bar">
             <span class="tl-editor-stat" data-tl-editor-stat="${esc(item.uid)}">${statNote}</span>
             <div class="tl-editor-actions">
@@ -572,12 +744,13 @@ export class TokenLensUI {
       ` : '';
 
       return `
-        <div class="tl-card ${item.enabled ? '' : 'is-disabled'}">
+        <div class="tl-card ${item.enabled ? '' : 'is-disabled'}" data-tl-card="${esc(item.uid)}">
           <div class="tl-card-main">
             <div class="tl-card-info">
               <div class="tl-card-title-row">
                 <span class="tl-cat-dot" style="background:${cat.color}"></span>
                 <span class="tl-card-title" title="${esc(item.title)}">${esc(item.title)}</span>
+                ${injLeakBadge}
               </div>
               <div class="tl-card-sub" title="${esc(item.subtitle)}">${esc(item.subtitle)}</div>
             </div>
@@ -602,21 +775,73 @@ export class TokenLensUI {
 
   buildRegexAuditHTML(audit, catId) {
     if (!audit || (catId !== 'history' && catId !== 'all')) return '';
-    if (catId === 'all' && !audit.leaks?.length && !audit.suspiciousScripts?.length) return '';
+    if (catId === 'all' && !audit.leaks?.length && !audit.suspiciousScripts?.length && !this.state.lastCreatedRegex) return '';
 
     const parts = [];
     if (audit.totalSavedTokens > 0) {
+      const showBtn = audit.filteredSamples?.length
+        ? `<button type="button" class="tl-btn tl-audit-btn ${this.state.showFilteredDrawer ? 'is-active' : ''}" data-tl-toggle-filtered><i class="fa-solid fa-eye"></i><span>${this.state.showFilteredDrawer ? '收起拦截' : '看拦截了啥'}</span></button>`
+        : '';
       parts.push(`
-        <div class="tl-audit-row tl-audit-ok">
-          <i class="fa-solid fa-shield-halved"></i>
-          <span>后端正则已生效：拦截 ${audit.filteredFloors} 楼，实发已省 <strong>-${fmtNum(audit.totalSavedTokens)} t</strong>（以下展示的是实际发给 AI 的正文）</span>
+        <div class="tl-audit-head-row">
+          <div class="tl-audit-row tl-audit-ok">
+            <i class="fa-solid fa-shield-halved"></i>
+            <span>后端正则已生效：拦截 ${audit.filteredFloors} 楼，实发已省 <strong>-${fmtNum(audit.totalSavedTokens)} t</strong></span>
+          </div>
+          <div class="tl-audit-head-actions">
+            ${showBtn}
+            <button type="button" class="tl-icon-btn tl-audit-jump" data-tl-jump-regex title="跳转到酒馆正则表达式面板查看是否落实">
+              <i class="fa-solid fa-arrow-up-right-from-square"></i>
+            </button>
+          </div>
         </div>
       `);
+
+      if (this.state.showFilteredDrawer && audit.filteredSamples?.length) {
+        const sIdx = Math.min(this.state.filteredSampleIdx, audit.filteredSamples.length - 1);
+        const sample = audit.filteredSamples[sIdx];
+        const floorPills = audit.filteredSamples.map((s, i) => `
+          <button type="button" class="tl-floor-pill ${i === sIdx ? 'is-active' : ''}" data-tl-filtered-idx="${i}">
+            #${s.mesId}楼 (-${fmtShort(s.savedTokens)})
+          </button>
+        `).join('');
+        parts.push(`
+          <div class="tl-preview-drawer">
+            <div class="tl-preview-bar">
+              <div class="tl-floor-pills">${floorPills}</div>
+              <div class="tl-seg-tabs">
+                <button type="button" class="tl-seg-tab ${this.state.filteredMode === 'diff' ? 'is-active' : ''}" data-tl-filtered-mode="diff">被删高亮</button>
+                <button type="button" class="tl-seg-tab ${this.state.filteredMode === 'after' ? 'is-active' : ''}" data-tl-filtered-mode="after">实发干净文</button>
+              </div>
+            </div>
+            <div class="tl-diff-box">${renderStrippedDiffHtml(sample.rawText, sample.sentText, this.state.filteredMode)}</div>
+            <div class="tl-preview-foot">
+              <span>#${sample.mesId}楼 · 原文 ${fmtNum(sample.rawTokens)} t → 实发 <strong>${fmtNum(sample.sentTokens)} t</strong>（已省 -${fmtNum(sample.savedTokens)} t）</span>
+            </div>
+          </div>
+        `);
+      }
     } else if (catId === 'history') {
       parts.push(`
-        <div class="tl-audit-row tl-audit-info">
-          <i class="fa-solid fa-circle-info"></i>
-          <span>${audit.engineAvailable ? '当前楼层暂无被「仅影响后端提示词」正则过滤掉的内容' : '未检测到酒馆正则引擎，当前按原始聊天正文估算'}</span>
+        <div class="tl-audit-head-row">
+          <div class="tl-audit-row tl-audit-info">
+            <i class="fa-solid fa-circle-info"></i>
+            <span>${audit.engineAvailable ? '当前楼层暂无被「仅影响后端提示词」正则过滤掉的内容' : '未检测到酒馆正则引擎，当前按原始聊天正文估算'}</span>
+          </div>
+          <button type="button" class="tl-icon-btn tl-audit-jump" data-tl-jump-regex title="跳转到酒馆正则表达式面板">
+            <i class="fa-solid fa-arrow-up-right-from-square"></i>
+          </button>
+        </div>
+      `);
+    }
+
+    if (this.state.lastCreatedRegex) {
+      parts.push(`
+        <div class="tl-created-banner">
+          <span><i class="fa-solid fa-circle-check"></i> 已写入「${esc(this.state.lastCreatedRegex.scriptName)}」</span>
+          <button type="button" class="tl-btn tl-audit-btn" data-tl-jump-created-regex>
+            <i class="fa-solid fa-arrow-up-right-from-square"></i><span>去正则确认</span>
+          </button>
         </div>
       `);
     }
@@ -631,27 +856,179 @@ export class TokenLensUI {
     }
 
     if (audit.leaks?.length) {
-      const leakRows = audit.leaks.map((l, idx) => `
-        <div class="tl-leak-row">
-          <div class="tl-leak-info">
-            <span class="tl-leak-badge">仍在发送</span>
-            <strong>${esc(l.label)}</strong>
-            <span class="tl-leak-meta">${l.floorCount} 楼 · 约 ${fmtShort(l.tokens)} t</span>
+      const leakRows = audit.leaks.map((l, idx) => {
+        const isPreviewing = this.state.previewLeakId === l.id;
+        let previewHtml = '';
+        if (isPreviewing && l.samples?.length) {
+          const sIdx = Math.min(this.state.previewSampleIdx, l.samples.length - 1);
+          const sample = l.samples[sIdx];
+          const re = parseRegexLiteral(l.findRegex);
+          const afterStr = re ? sample.sentText.replace(re, '') : sample.sentText;
+          const ratio = sample.sentText.length ? (afterStr.length / sample.sentText.length) : 1;
+          const estAfter = Math.max(0, Math.round(sample.sentTokens * ratio));
+          const estSaved = Math.max(0, sample.sentTokens - estAfter);
+          const floorPills = l.samples.map((s, i) => `
+            <button type="button" class="tl-floor-pill ${i === sIdx ? 'is-active' : ''}" data-tl-preview-idx="${i}">
+              #${s.mesId}楼 (${s.matchCount}处)
+            </button>
+          `).join('');
+          previewHtml = `
+            <div class="tl-preview-drawer">
+              <div class="tl-preview-bar">
+                <div class="tl-floor-pills">${floorPills}</div>
+                <div class="tl-seg-tabs">
+                  <button type="button" class="tl-seg-tab ${this.state.previewMode === 'diff' ? 'is-active' : ''}" data-tl-preview-mode="diff">高亮删减</button>
+                  <button type="button" class="tl-seg-tab ${this.state.previewMode === 'after' ? 'is-active' : ''}" data-tl-preview-mode="after">过滤后正文</button>
+                </div>
+              </div>
+              <div class="tl-diff-box">${renderRegexPreviewHtml(sample.sentText, l.findRegex, this.state.previewMode)}</div>
+              <div class="tl-preview-foot">
+                <span>#${sample.mesId}楼：${fmtNum(sample.sentTokens)} t → 约 <strong>${fmtNum(estAfter)} t</strong>（省 ${fmtNum(estSaved)} t）</span>
+                <button type="button" class="tl-btn tl-btn-primary tl-leak-btn" data-tl-create-regex="${idx}">
+                  <i class="fa-solid fa-check"></i><span>确认不发给AI</span>
+                </button>
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <div class="tl-leak-block">
+            <div class="tl-leak-row">
+              <div class="tl-leak-info">
+                <span class="tl-leak-badge">仍在发送</span>
+                <strong>${esc(l.label)}</strong>
+                <span class="tl-leak-meta">${l.floorCount} 楼 · 约 ${fmtShort(l.tokens)} t</span>
+              </div>
+              <div class="tl-leak-actions">
+                <button type="button" class="tl-btn tl-audit-btn ${isPreviewing ? 'is-active' : ''}" data-tl-preview-leak="${esc(l.id)}" title="预览使用该正则前后的正文效果">
+                  <i class="fa-solid fa-eye"></i><span>${isPreviewing ? '收起' : '对比'}</span>
+                </button>
+                <button type="button" class="tl-btn tl-btn-primary tl-leak-btn" data-tl-create-regex="${idx}" title="创建「仅影响后端提示词」全局正则：自己能看但不发给 AI">
+                  <i class="fa-solid fa-wand-magic-sparkles"></i><span>不发给AI</span>
+                </button>
+              </div>
+            </div>
+            ${previewHtml}
           </div>
-          <button type="button" class="tl-btn tl-btn-primary tl-leak-btn" data-tl-create-regex="${idx}" title="创建「仅影响后端提示词」全局正则：自己能看但不发给 AI">
-            <i class="fa-solid fa-wand-magic-sparkles"></i><span>不发给AI</span>
-          </button>
-        </div>
-      `).join('');
+        `;
+      }).join('');
       parts.push(`<div class="tl-leak-list">${leakRows}</div>`);
     }
 
     return `<div class="tl-audit-card">${parts.join('')}</div>`;
   }
 
+  buildInjectionAuditHTML(injAudit, catId) {
+    if (!injAudit || !injAudit.affectedCount || (catId !== 'injection' && catId !== 'all')) return '';
+    const rows = injAudit.findings.map(f => {
+      const tags = f.leaks.map(l => `${esc(l.label)} (${fmtShort(l.tokens)}t)`).join('、');
+      return `
+        <div class="tl-leak-row">
+          <div class="tl-leak-info">
+            <span class="tl-leak-badge">注入残留</span>
+            <strong>${esc(f.title)}</strong>
+            <span class="tl-leak-meta">含 ${tags}</span>
+          </div>
+          <button type="button" class="tl-btn tl-audit-btn" data-tl-focus-uid="${esc(f.uid)}" title="展开查看该插件注入内容">
+            <i class="fa-solid fa-eye"></i><span>查看</span>
+          </button>
+        </div>
+      `;
+    }).join('');
+    return `
+      <div class="tl-audit-card tl-inj-audit">
+        <div class="tl-audit-row tl-audit-warn">
+          <i class="fa-solid fa-plug-circle-exclamation"></i>
+          <span>监控到 <strong>${injAudit.affectedCount}</strong> 个插件/脚本注入仍含未排除标签，共占约 <strong>${fmtNum(injAudit.totalLeakTokens)} t</strong>（建议到对应插件排查排除规则或在此静音）</span>
+        </div>
+        <div class="tl-leak-list">${rows}</div>
+      </div>
+    `;
+  }
+
   bindDetailEvents(items) {
     const byUid = new Map(items.map(i => [i.uid, i]));
     const listEl = this.win.querySelector('[data-tl="list"]');
+
+    // Jump to native/reordered Regex panel
+    listEl.querySelectorAll('[data-tl-jump-regex]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        void jumpToRegexPanel(this.state.lastCreatedRegex || {}, () => this.close());
+      });
+    });
+    listEl.querySelectorAll('[data-tl-jump-created-regex]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const target = this.state.lastCreatedRegex || {};
+        void jumpToRegexPanel({ scriptId: target.id, scriptName: target.scriptName }, () => this.close());
+      });
+    });
+
+    // Toggle "what was already stripped" drawer
+    listEl.querySelectorAll('[data-tl-toggle-filtered]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.state.showFilteredDrawer = !this.state.showFilteredDrawer;
+        this.state.filteredSampleIdx = 0;
+        this.renderDetailList();
+      });
+    });
+    listEl.querySelectorAll('[data-tl-filtered-idx]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.state.filteredSampleIdx = Number(btn.dataset.tlFilteredIdx);
+        this.renderDetailList();
+      });
+    });
+    listEl.querySelectorAll('[data-tl-filtered-mode]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.state.filteredMode = btn.dataset.tlFilteredMode;
+        this.renderDetailList();
+      });
+    });
+
+    // Toggle before/after preview drawer for a leaked tag
+    listEl.querySelectorAll('[data-tl-preview-leak]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.tlPreviewLeak;
+        if (this.state.previewLeakId === id) {
+          this.state.previewLeakId = null;
+        } else {
+          this.state.previewLeakId = id;
+          this.state.previewSampleIdx = 0;
+          this.state.previewMode = 'diff';
+        }
+        this.renderDetailList();
+      });
+    });
+    listEl.querySelectorAll('[data-tl-preview-idx]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.state.previewSampleIdx = Number(btn.dataset.tlPreviewIdx);
+        this.renderDetailList();
+      });
+    });
+    listEl.querySelectorAll('[data-tl-preview-mode]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.state.previewMode = btn.dataset.tlPreviewMode;
+        this.renderDetailList();
+      });
+    });
+
+    // Switch single floor expanded mode (sent vs diff)
+    listEl.querySelectorAll('[data-tl-floor-mode]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.state.expandedFloorMode = btn.dataset.tlFloorMode;
+        this.renderDetailList();
+      });
+    });
+
+    // Focus an injection item flagged by universal injection leak monitor
+    listEl.querySelectorAll('[data-tl-focus-uid]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const uid = btn.dataset.tlFocusUid;
+        this.state.expandedUid = uid;
+        this.renderDetailList();
+        const card = listEl.querySelector(`[data-tl-card="${CSS.escape(uid)}"]`);
+        card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    });
 
     // One-click prompt-only regex creation with confirmation
     listEl.querySelectorAll('[data-tl-create-regex]').forEach(btn => {
@@ -668,10 +1045,12 @@ export class TokenLensUI {
         if (!ok) return;
         btn.disabled = true;
         try {
-          await createPromptOnlyRegex({
+          const created = await createPromptOnlyRegex({
             scriptName: leak.scriptName,
             findRegex: leak.findRegex,
           });
+          this.state.lastCreatedRegex = { id: created.id, scriptName: created.scriptName };
+          this.state.previewLeakId = null;
           await this.refresh();
         } catch (err) {
           console.error('[TokenLens] createPromptOnlyRegex failed:', err);

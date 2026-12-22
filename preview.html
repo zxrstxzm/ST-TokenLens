@@ -223,6 +223,11 @@
       heavyOnly: false,
       includeDisabled: false,
       expandedUid: null,
+      previewLeakId: 'details_tag',
+      previewMode: 'diff',
+      showFiltered: false,
+      filteredMode: 'diff',
+      detailsFixed: false,
       drafts: new Map(),
       geom: null,
       cleanupFigurine: null,
@@ -465,7 +470,96 @@
       }
 
       const denom = Math.max(1, total);
-      listEl.innerHTML = items.map(item => {
+      let auditHtml = '';
+      if (state.detailCategory === 'history' || state.detailCategory === 'all') {
+        const sampleRaw = '客厅茶几的木制托盘上多了一只喝空的白瓷汤碗。\n<details><summary>状态栏与导演手记（约 1,850 字）</summary>\n当前好感度：85 | 隐藏变量：雨夜支线已触发 | 内嵌样式表与历史记录缓存……\n</details>\n他伸出双臂，把刚喝完一小碗热汤的人重新揽回怀里。';
+        const sampleAfter = '客厅茶几的木制托盘上多了一只喝空的白瓷汤碗。\n\n他伸出双臂，把刚喝完一小碗热汤的人重新揽回怀里。';
+        const diffHtml = '客厅茶几的木制托盘上多了一只喝空的白瓷汤碗。\n<mark class="tl-diff-del">&lt;details&gt;&lt;summary&gt;状态栏与导演手记（约 1,850 字）&lt;/summary&gt;\n当前好感度：85 | 隐藏变量：雨夜支线已触发 | 内嵌样式表与历史记录缓存……\n&lt;/details&gt;</mark>\n他伸出双臂，把刚喝完一小碗热汤的人重新揽回怀里。';
+        const filteredDiffHtml = '雨夜回廊的对话……\n<mark class="tl-diff-del">&lt;image&gt;image###Scene Composition: comic, multiple panels, detailed lighting...（省略 4,200 字）&lt;/image&gt;\n&lt;!-- NSFW导演手记：...（省略 1,100 字）--&gt;</mark>\n他抬眼看向你，指尖轻敲桌面。';
+        const filteredCleanHtml = '雨夜回廊的对话……\n他抬眼看向你，指尖轻敲桌面。';
+
+        const filteredDrawer = state.showFiltered ? `
+          <div class="tl-preview-drawer">
+            <div class="tl-preview-bar">
+              <div class="tl-floor-pills"><button type="button" class="tl-floor-pill is-active">#39楼 (-7.5k)</button></div>
+              <div class="tl-seg-tabs">
+                <button type="button" class="tl-seg-tab ${state.filteredMode === 'diff' ? 'is-active' : ''}" data-fmode="diff">被删高亮</button>
+                <button type="button" class="tl-seg-tab ${state.filteredMode === 'after' ? 'is-active' : ''}" data-fmode="after">实发干净文</button>
+              </div>
+            </div>
+            <div class="tl-diff-box">${state.filteredMode === 'diff' ? filteredDiffHtml : filteredCleanHtml}</div>
+            <div class="tl-preview-foot"><span>#39楼 · 原文 10,604 t → 实发 <strong>3,050 t</strong>（已省 -7,554 t）</span></div>
+          </div>` : '';
+
+        const leakSection = !state.detailsFixed ? `
+          <div class="tl-leak-list">
+            <div class="tl-leak-block">
+              <div class="tl-leak-row">
+                <div class="tl-leak-info">
+                  <span class="tl-leak-badge">仍在发送</span>
+                  <strong>&lt;details&gt; 折叠块</strong>
+                  <span class="tl-leak-meta">4 楼 · 约 3.5k t</span>
+                </div>
+                <div class="tl-leak-actions">
+                  <button type="button" class="tl-btn tl-audit-btn ${state.previewLeakId ? 'is-active' : ''}" data-ptog><i class="fa-solid fa-eye"></i><span>${state.previewLeakId ? '收起' : '对比'}</span></button>
+                  <button type="button" class="tl-btn tl-btn-primary tl-leak-btn" data-pcreate><i class="fa-solid fa-wand-magic-sparkles"></i><span>不发给AI</span></button>
+                </div>
+              </div>
+              ${state.previewLeakId ? `
+                <div class="tl-preview-drawer">
+                  <div class="tl-preview-bar">
+                    <div class="tl-floor-pills"><button type="button" class="tl-floor-pill is-active">#39楼 (1处)</button><button type="button" class="tl-floor-pill">#37楼 (1处)</button></div>
+                    <div class="tl-seg-tabs">
+                      <button type="button" class="tl-seg-tab ${state.previewMode === 'diff' ? 'is-active' : ''}" data-pmode="diff">高亮删减</button>
+                      <button type="button" class="tl-seg-tab ${state.previewMode === 'after' ? 'is-active' : ''}" data-pmode="after">过滤后正文</button>
+                    </div>
+                  </div>
+                  <div class="tl-diff-box">${state.previewMode === 'diff' ? diffHtml : esc(sampleAfter)}</div>
+                  <div class="tl-preview-foot">
+                    <span>#39楼：5,320 t → 约 <strong>3,480 t</strong>（省 1,840 t）</span>
+                    <button type="button" class="tl-btn tl-btn-primary tl-leak-btn" data-pcreate><i class="fa-solid fa-check"></i><span>确认不发给AI</span></button>
+                  </div>
+                </div>` : ''}
+            </div>
+          </div>` : `
+          <div class="tl-created-banner">
+            <span><i class="fa-solid fa-circle-check"></i> 已写入「TokenLens-不发送details折叠块」</span>
+            <button type="button" class="tl-btn tl-audit-btn" data-jregex><i class="fa-solid fa-arrow-up-right-from-square"></i><span>去正则确认</span></button>
+          </div>`;
+
+        auditHtml += `
+          <div class="tl-audit-card">
+            <div class="tl-audit-head-row">
+              <div class="tl-audit-row tl-audit-ok">
+                <i class="fa-solid fa-shield-halved"></i>
+                <span>后端正则已生效：拦截 5 楼，实发已省 <strong>-${state.detailsFixed ? '66,490' : '62,990'} t</strong></span>
+              </div>
+              <div class="tl-audit-head-actions">
+                <button type="button" class="tl-btn tl-audit-btn ${state.showFiltered ? 'is-active' : ''}" data-ftog><i class="fa-solid fa-eye"></i><span>${state.showFiltered ? '收起拦截' : '看拦截了啥'}</span></button>
+                <button type="button" class="tl-icon-btn tl-audit-jump" data-jregex title="跳转到酒馆正则表达式面板"><i class="fa-solid fa-arrow-up-right-from-square"></i></button>
+              </div>
+            </div>
+            ${filteredDrawer}
+            ${leakSection}
+          </div>`;
+      }
+      if (state.detailCategory === 'injection') {
+        auditHtml += `
+          <div class="tl-audit-card tl-inj-audit">
+            <div class="tl-audit-row tl-audit-warn">
+              <i class="fa-solid fa-plug-circle-exclamation"></i>
+              <span>监控到 <strong>1</strong> 个插件/脚本注入仍含未排除标签，共占约 <strong>1,240 t</strong>（建议到对应插件排查排除规则或在此静音）</span>
+            </div>
+            <div class="tl-leak-list">
+              <div class="tl-leak-row">
+                <div class="tl-leak-info"><span class="tl-leak-badge">注入残留</span><strong>动态脚本注入 #15（记忆自动总结）</strong><span class="tl-leak-meta">含 &lt;details&gt; 折叠块 (1.2k t)</span></div>
+                <button type="button" class="tl-btn tl-audit-btn" data-exp="dyn:15"><i class="fa-solid fa-eye"></i><span>查看</span></button>
+              </div>
+            </div>
+          </div>`;
+      }
+
+      listEl.innerHTML = auditHtml + items.map(item => {
         const cat = CATEGORY_META[item.category];
         const isExp = state.expandedUid === item.uid;
         const draft = state.drafts.has(item.uid) ? state.drafts.get(item.uid) : item.rawContent;
@@ -480,8 +574,8 @@
                 ${item.isAuxiliary ? '<div class="tl-item-tokens"><span class="tl-aux-tag">脚本</span></div>' : `<div class="tl-item-tokens"><strong>${fmtShort(item.tokens)}</strong><small>${((item.tokens / denom) * 100).toFixed(1)}%</small></div>`}
                 <div class="tl-card-actions">
                   ${item.toggleable ? `<label class="tl-switch"><input type="checkbox" data-tog="${esc(item.uid)}" ${item.enabled ? 'checked' : ''} /><span class="tl-slider"></span></label>` : ''}
-                  ${(item.editable || item.rawContent) ? `<button type="button" class="tl-icon-btn ${isExp ? 'is-active' : ''}" data-exp="${esc(item.uid)}"><i class="fa-solid ${item.editable ? 'fa-pen-to-square' : 'fa-eye'}"></i></button>` : ''}
-                  ${item.jumpable ? `<button type="button" class="tl-icon-btn" data-jmp="${esc(item.uid)}"><i class="fa-solid fa-arrow-up-right-from-square"></i></button>` : ''}
+                  ${(item.editable || item.rawContent) ? `<button type="button" class="tl-icon-btn tl-action-btn ${isExp ? 'is-active' : ''}" data-exp="${esc(item.uid)}">${item.editable ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>' : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>'}</button>` : ''}
+                  ${item.jumpable ? `<button type="button" class="tl-icon-btn tl-action-btn tl-action-jump" data-jmp="${esc(item.uid)}"><svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg></button>` : ''}
                 </div>
               </div>
             </div>
@@ -499,6 +593,22 @@
           </div>
         `;
       }).join('');
+
+      listEl.querySelectorAll('[data-ftog]').forEach(b => b.addEventListener('click', () => { state.showFiltered = !state.showFiltered; renderDetailList(); }));
+      listEl.querySelectorAll('[data-fmode]').forEach(b => b.addEventListener('click', () => { state.filteredMode = b.dataset.fmode; renderDetailList(); }));
+      listEl.querySelectorAll('[data-ptog]').forEach(b => b.addEventListener('click', () => { state.previewLeakId = state.previewLeakId ? null : 'details_tag'; renderDetailList(); }));
+      listEl.querySelectorAll('[data-pmode]').forEach(b => b.addEventListener('click', () => { state.previewMode = b.dataset.pmode; renderDetailList(); }));
+      listEl.querySelectorAll('[data-pcreate]').forEach(b => b.addEventListener('click', () => {
+        state.detailsFixed = true;
+        state.previewLeakId = null;
+        const h39 = state.items.find(i => i.uid === 'hist:39');
+        if (h39) h39.tokens = 3480;
+        render();
+        showToast('已模拟创建「TokenLens-不发送details折叠块」并重算 Token！');
+      }));
+      listEl.querySelectorAll('[data-jregex]').forEach(b => b.addEventListener('click', () => {
+        showToast('已自动打开正则表达式面板并高亮定位规则（兼容原生 / RedBird / ST伴侣）');
+      }));
 
       const byUid = new Map(state.items.map(i => [i.uid, i]));
       listEl.querySelectorAll('[data-tog]').forEach(el => el.addEventListener('change', () => {

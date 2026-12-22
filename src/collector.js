@@ -686,7 +686,7 @@ async function collectCharacterItems() {
   return candidates;
 }
 
-const LEAK_RULES = [
+export const LEAK_RULES = [
   {
     id: 'html_comment',
     label: '正文注释 <!-- -->',
@@ -769,6 +769,7 @@ async function collectHistoryItems(mods, targetMesId = null) {
     engineAvailable: typeof mods.regex?.getRegexedString === 'function',
     filteredFloors: 0,
     totalSavedTokens: 0,
+    filteredSamples: [],
     leaks: [],
     suspiciousScripts: findSuspiciousPromptRegexes(),
   };
@@ -825,15 +826,25 @@ async function collectHistoryItems(mods, targetMesId = null) {
     let matchedText = '';
     let matchCount = 0;
     let floorCount = 0;
+    const samples = [];
     for (const v of enriched) {
       const matches = v.sentText.match(rule.testRe);
       if (matches && matches.length) {
         floorCount++;
         matchCount += matches.length;
         matchedText += matches.join('\n') + '\n';
+        samples.push({
+          mesId: v.mesId,
+          sender: v.msg.name || (v.msg.is_user ? '用户' : 'AI'),
+          sentText: v.sentText,
+          sentTokens: v.tokens,
+          matchCount: matches.length,
+          matchedChars: matches.reduce((s, m) => s + m.length, 0),
+        });
       }
     }
     if (matchCount > 0) {
+      samples.sort((a, b) => b.matchedChars - a.matchedChars);
       leakCandidates.push({
         id: rule.id,
         label: rule.label,
@@ -842,6 +853,7 @@ async function collectHistoryItems(mods, targetMesId = null) {
         matchCount,
         floorCount,
         matchedText,
+        samples: samples.slice(0, 8),
         tokens: 0,
       });
     }
@@ -854,6 +866,20 @@ async function collectHistoryItems(mods, targetMesId = null) {
     });
   }
   const leaks = leakCandidates.filter(l => l.tokens >= 10).sort((a, b) => b.tokens - a.tokens);
+
+  const filteredSamples = enriched
+    .filter(v => v.savedTokens > 0)
+    .sort((a, b) => b.savedTokens - a.savedTokens)
+    .slice(0, 10)
+    .map(v => ({
+      mesId: v.mesId,
+      sender: v.msg.name || (v.msg.is_user ? '用户' : 'AI'),
+      rawText: v.rawText,
+      sentText: v.sentText,
+      rawTokens: v.rawTokens,
+      sentTokens: v.tokens,
+      savedTokens: v.savedTokens,
+    }));
 
   // Sort by actual sent tokens desc to highlight heaviest floors, keep top 25
   const heavy = [...enriched]
@@ -921,9 +947,72 @@ async function collectHistoryItems(mods, targetMesId = null) {
       engineAvailable: typeof mods.regex?.getRegexedString === 'function',
       filteredFloors,
       totalSavedTokens,
+      filteredSamples,
       leaks,
       suspiciousScripts: findSuspiciousPromptRegexes(),
     },
+  };
+}
+
+/**
+ * Universal audit for third-party extension/script injections:
+ * scans enabled injection texts for leftover dirty tags/comments that
+ * the source plugin may have failed to exclude before injecting.
+ */
+async function auditInjectionLeaks(injectionItems) {
+  const findings = [];
+  const textsToCount = [];
+  const refs = [];
+
+  for (const item of injectionItems) {
+    if (!item.enabled || item.isAuxiliary || !item.resolvedContent) continue;
+    const itemLeaks = [];
+    for (const rule of LEAK_RULES) {
+      const matches = item.resolvedContent.match(rule.testRe);
+      if (!matches || !matches.length) continue;
+      const joined = matches.join('\n');
+      const entry = {
+        ruleId: rule.id,
+        label: rule.label,
+        findRegex: rule.findRegex,
+        matchCount: matches.length,
+        tokens: 0,
+      };
+      itemLeaks.push(entry);
+      textsToCount.push(joined);
+      refs.push(entry);
+    }
+    if (itemLeaks.length) {
+      item.meta = { ...(item.meta || {}), leaks: itemLeaks };
+      findings.push({
+        uid: item.uid,
+        title: item.title,
+        leaks: itemLeaks,
+        jumpable: Boolean(item.jumpable),
+      });
+    }
+  }
+
+  if (textsToCount.length) {
+    const counts = await countTokensBatch(textsToCount);
+    refs.forEach((entry, idx) => { entry.tokens = counts[idx]; });
+  }
+
+  const significant = [];
+  let totalLeakTokens = 0;
+  for (const f of findings) {
+    const kept = f.leaks.filter(l => l.tokens >= 8);
+    if (!kept.length) continue;
+    const sum = kept.reduce((s, l) => s + l.tokens, 0);
+    totalLeakTokens += sum;
+    significant.push({ ...f, leaks: kept, totalTokens: sum });
+  }
+  significant.sort((a, b) => b.totalTokens - a.totalTokens);
+
+  return {
+    totalLeakTokens,
+    affectedCount: significant.length,
+    findings: significant,
   };
 }
 
@@ -957,6 +1046,7 @@ export async function collectBreakdown({
   }
 
   const injectionItems = await collectInjectionItems(mods, snapshot, mutedExtensions, knownTexts);
+  const injectionAudit = await auditInjectionLeaks(injectionItems);
 
   const allItems = [
     ...presetItems,
@@ -1006,6 +1096,7 @@ export async function collectBreakdown({
     totals,
     historyMessageCount: historyRes.messageCount,
     regexAudit: historyRes.regexAudit,
+    injectionAudit,
     items: allItems,
   };
 }

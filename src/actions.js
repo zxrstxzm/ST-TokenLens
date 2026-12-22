@@ -481,6 +481,7 @@ export async function jumpToNative(item, closeModal) {
  * `promptOnly: true, markdownOnly: false` so the user still sees the content
  * in chat while stripping it before sending to the LLM.
  * @param {{ scriptName: string, findRegex: string }} rule
+ * @returns {Promise<{ id: string, scriptName: string, existed: boolean }>}
  */
 export async function createPromptOnlyRegex({ scriptName, findRegex }) {
   const ctx = getSTContext();
@@ -492,6 +493,10 @@ export async function createPromptOnlyRegex({ scriptName, findRegex }) {
     s => s && (s.findRegex === findRegex || s.scriptName === scriptName),
   );
 
+  let resultId = '';
+  let resultName = scriptName;
+  let existed = false;
+
   if (existing) {
     existing.disabled = false;
     existing.promptOnly = true;
@@ -500,7 +505,10 @@ export async function createPromptOnlyRegex({ scriptName, findRegex }) {
     if (!Array.isArray(existing.placement) || !existing.placement.includes(2)) {
       existing.placement = [1, 2];
     }
-    toast('success', `已启用并修正现有正则「${existing.scriptName}」（仅影响后端提示词）`);
+    resultId = String(existing.id || '');
+    resultName = existing.scriptName || scriptName;
+    existed = true;
+    toast('success', `已启用并修正现有正则「${resultName}」（仅影响后端提示词）`);
   } else {
     const id = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
       ? crypto.randomUUID()
@@ -521,6 +529,7 @@ export async function createPromptOnlyRegex({ scriptName, findRegex }) {
       minDepth: null,
       maxDepth: null,
     });
+    resultId = id;
     toast('success', `已创建全局正则「${scriptName}」：前台可见，发给 AI 时自动去除`);
   }
 
@@ -528,5 +537,110 @@ export async function createPromptOnlyRegex({ scriptName, findRegex }) {
     const mods = await loadSTModules();
     (mods.script?.saveSettingsDebounced || ctx?.saveSettingsDebounced)?.();
   } catch { /* ignore */ }
-  return true;
+  return { id: resultId, scriptName: resultName, existed };
+}
+
+function isNodeVisible(el) {
+  if (!el || !el.isConnected) return false;
+  const style = getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
+    return false;
+  }
+  return el.getClientRects().length > 0;
+}
+
+function findRegexScriptRow(root, scriptId, scriptName) {
+  const scope = root || document;
+  if (scriptId) {
+    const escId = CSS.escape(String(scriptId));
+    const byId = scope.querySelector(
+      `.regex-script-label[id="${escId}"], [data-id="${escId}"], [data-regex-id="${escId}"]`,
+    );
+    if (byId) return byId;
+  }
+  if (scriptName) {
+    const targetName = String(scriptName).trim();
+    const nameNodes = scope.querySelectorAll('.regex_script_name, .regex-script-label');
+    for (const node of nameNodes) {
+      if (node.textContent?.trim().includes(targetName)) {
+        return node.closest('.regex-script-label') || node;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Jump to SillyTavern's Regex panel and highlight a specific script if provided.
+ * Safely adapts to both native ST layout and UI-reordering plugins
+ * (e.g. RedBird-Tools / st-mate) without mutating third-party layout styles.
+ * @param {{ scriptId?: string, scriptName?: string }} target
+ * @param {Function} closeModal
+ */
+export async function jumpToRegexPanel(target = {}, closeModal) {
+  closeModal?.();
+  await sleep(80);
+
+  let regexContainer = document.querySelector('#regex_container, #saved_regex_scripts');
+  const alreadyVisible = isNodeVisible(regexContainer);
+
+  if (!alreadyVisible) {
+    // Check if regex container lives inside a custom third-party layout (RedBird / st-mate)
+    const inRedBird = Boolean(regexContainer?.closest('[id^="rbt_"], [id^="rbt-"], [class*="rbt-"], [id^="redbird-"]'));
+    const inStMate = Boolean(regexContainer?.closest('[id^="stm-"], [id^="st-mate"], [class*="stm-"], [data-st-mate]'));
+
+    if (!inRedBird && !inStMate) {
+      // Standard SillyTavern extensions drawer
+      ensureDrawerOpen('#rm_extensions_block', '#extensions-settings-button');
+      await sleep(220);
+    } else {
+      // Try clicking a visible tab/button referencing regex inside the third-party shell
+      const navCandidates = [...document.querySelectorAll('button, [role="tab"], .menu_button, .rbt-tab, .stm-tab')];
+      const regexTab = navCandidates.find(btn => {
+        if (!isNodeVisible(btn)) return false;
+        const txt = `${btn.textContent || ''} ${btn.title || ''} ${btn.getAttribute('aria-label') || ''}`;
+        return /正则|regex/i.test(txt);
+      });
+      if (regexTab) {
+        regexTab.click();
+        await sleep(220);
+      } else {
+        // Fallback: try native extensions button only if it is visible
+        const nativeExtBtn = document.querySelector('#extensions-settings-button');
+        if (isNodeVisible(nativeExtBtn)) {
+          ensureDrawerOpen('#rm_extensions_block', '#extensions-settings-button');
+          await sleep(220);
+        }
+      }
+    }
+    regexContainer = document.querySelector('#regex_container, #saved_regex_scripts');
+  }
+
+  if (!regexContainer || !isNodeVisible(regexContainer)) {
+    const label = target.scriptName ? `「${target.scriptName}」` : '后端正则';
+    toast('info', `当前正则面板由第三方扩展重排，请手动切到「正则表达式」页查看 ${label}（新创建的规则需刷新正则列表或重开抽屉后显示）`);
+    return;
+  }
+
+  // Expand the Regex inline-drawer if collapsed
+  const drawerRoot = regexContainer.closest('.inline-drawer') || regexContainer;
+  const drawerContent = drawerRoot.querySelector('.inline-drawer-content');
+  const drawerToggle = drawerRoot.querySelector('.inline-drawer-toggle');
+  if (drawerContent && getComputedStyle(drawerContent).display === 'none' && drawerToggle) {
+    drawerToggle.click();
+    await sleep(200);
+  }
+
+  const row = findRegexScriptRow(drawerRoot, target.scriptId, target.scriptName);
+  if (row && isNodeVisible(row)) {
+    highlightElement(row);
+    toast('success', `已定位到正则「${target.scriptName || row.textContent?.trim() || '目标规则'}」`);
+  } else {
+    highlightElement(drawerRoot);
+    if (target.scriptName) {
+      toast('info', `已打开正则表达式面板。若刚创建的「${target.scriptName}」暂未出现在列表里，刷新页面即可看到它已持久保存。`);
+    } else {
+      toast('info', '已打开正则表达式面板');
+    }
+  }
 }

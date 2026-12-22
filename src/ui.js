@@ -239,21 +239,15 @@ function renderStrippedDiffHtml(rawText, sentText, mode = 'diff') {
 
   if (!merged.length) return '<span class="tl-diff-ctx">（仅移除了多余空白换行，正文无变化）</span>';
 
-  // Render each removed segment as a crisp, self-contained chunk so nothing
-  // gets visually clipped into a stray red sliver at the scroll edge.
-  const CTX = 28;
+  // Render each removed segment as a crisp, compact card with zero template whitespace bleed.
+  const CTX = 26;
   return merged.slice(0, 16).map(([s, e], idx) => {
     const chunk = raw.slice(s, e).trim();
     const before = s > 0 ? raw.slice(Math.max(0, s - CTX), s).replace(/\s+/g, ' ').trimStart() : '';
     const after = e < raw.length ? raw.slice(e, Math.min(raw.length, e + CTX)).replace(/\s+/g, ' ').trimEnd() : '';
-    return `
-      <div class="tl-diff-chunk">
-        <div class="tl-diff-chunk-meta">第 ${idx + 1} 处被拦截 · ${fmtNum(chunk.length)} 字</div>
-        ${before ? `<span class="tl-diff-ctx">…${esc(before)}</span>` : ''}
-        <mark class="tl-diff-del">${esc(truncateMiddle(chunk, 240))}</mark>
-        ${after ? `<span class="tl-diff-ctx">${esc(after)}…</span>` : ''}
-      </div>
-    `;
+    const beforeHtml = before ? `<div class="tl-diff-ctx-line">上文：…${esc(before)}</div>` : '';
+    const afterHtml = after ? `<div class="tl-diff-ctx-line">下文：${esc(after)}…</div>` : '';
+    return `<div class="tl-diff-chunk"><div class="tl-diff-chunk-meta"><span>#${idx + 1} 被拦截</span><span>${fmtNum(chunk.length)} 字</span></div>${beforeHtml}<div class="tl-diff-body"><mark class="tl-diff-del">${esc(truncateMiddle(chunk, 220))}</mark></div>${afterHtml}</div>`;
   }).join('') + (merged.length > 16 ? `<div class="tl-diff-ellipsis">…其余还有 ${merged.length - 16} 处被拦截片段</div>` : '');
 }
 

@@ -750,20 +750,27 @@ function compileSTRegex(findRegex) {
   }
 }
 
-function getActivePromptRegexScripts() {
+function getActivePromptRegexScripts(mods) {
   const ctx = getSTContext();
+  const seen = new Set();
   const out = [];
-  const pushList = (arr, scope) => {
+
+  const pushList = (arr, defaultScope) => {
     if (!Array.isArray(arr)) return;
     for (const s of arr) {
-      if (!s || s.disabled || !s.promptOnly || s.markdownOnly) continue;
+      if (!s || s.disabled || s.markdownOnly) continue;
+      // Include both promptOnly:true AND dual-mode (!markdownOnly && !promptOnly)
+      const dedupKey = s.id ? `id:${s.id}` : `pat:${s.scriptName}:${s.findRegex}`;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
       const re = compileSTRegex(s.findRegex);
-      if (!re) continue;
+      const placement = Array.isArray(s.placement) ? s.placement.map(Number) : [1, 2];
       out.push({
+        rawScript: s,
         id: String(s.id || ''),
         name: s.scriptName || '未命名正则',
-        scope,
-        placement: Array.isArray(s.placement) ? s.placement : [1, 2],
+        scope: defaultScope,
+        placement,
         minDepth: s.minDepth !== null && s.minDepth !== undefined && s.minDepth !== '' ? Number(s.minDepth) : null,
         maxDepth: s.maxDepth !== null && s.maxDepth !== undefined && s.maxDepth !== '' ? Number(s.maxDepth) : null,
         replaceString: String(s.replaceString ?? ''),
@@ -771,39 +778,71 @@ function getActivePromptRegexScripts() {
       });
     }
   };
+
+  // 1. Prefer SillyTavern's native getRegexScripts() which includes global + scoped + preset + regex preset scripts
+  if (typeof mods.regex?.getRegexScripts === 'function') {
+    try {
+      pushList(mods.regex.getRegexScripts({ allowedOnly: true }), '正则');
+    } catch {
+      try { pushList(mods.regex.getRegexScripts(), '正则'); } catch { /* ignore */ }
+    }
+  }
+
+  // 2. Fallback / supplement from known ST stores
   pushList(ctx?.extensionSettings?.regex, '全局');
   const char = ctx?.characters?.[ctx?.characterId];
   pushList(char?.data?.extensions?.regex_scripts, '角色');
+  const oai = mods.openai?.oai_settings || ctx?.chatCompletionSettings;
+  pushList(oai?.extensions?.regex_scripts, '预设');
   try {
-    const presetObj = ctx?.getPresetManager?.('openai')?.getSelectedPreset?.();
+    const pm = ctx?.getPresetManager?.('openai');
+    const selectedName = pm?.getSelectedPresetName?.();
+    const presetObj = selectedName && pm?.getCompletionPresetByName ? pm.getCompletionPresetByName(selectedName) : null;
     pushList(presetObj?.extensions?.regex_scripts, '预设');
   } catch { /* ignore */ }
+
   return out;
 }
 
-function traceMatchedRegexes(rawText, isUser, depth, activeScripts) {
+function traceMatchedRegexes(mods, rawText, isUser, depth, activeScripts) {
   if (!rawText || !activeScripts.length) return [];
   const placementCode = isUser ? 1 : 2;
+  const runNative = typeof mods.regex?.runRegexScript === 'function' ? mods.regex.runRegexScript : null;
   const matched = [];
   let current = rawText;
 
   for (const s of activeScripts) {
-    if (!s.placement.includes(placementCode)) continue;
+    if (s.placement.length && !s.placement.includes(placementCode)) continue;
     if (s.minDepth !== null && depth < s.minDepth) continue;
     if (s.maxDepth !== null && depth > s.maxDepth) continue;
     try {
-      const flags = s.re.flags.includes('g') ? s.re.flags : `${s.re.flags}g`;
-      const re = new RegExp(s.re.source, flags);
-      const hits = current.match(re);
-      if (!hits || !hits.length) continue;
-      const next = current.replace(s.re, s.replaceString);
+      let next = current;
+      let matchCount = 1;
+      if (runNative) {
+        const res = runNative(s.rawScript, current);
+        if (typeof res === 'string') next = res;
+      } else if (s.re) {
+        const flags = s.re.flags.includes('g') ? s.re.flags : `${s.re.flags}g`;
+        const re = new RegExp(s.re.source, flags);
+        const hits = current.match(re);
+        if (!hits || !hits.length) continue;
+        matchCount = hits.length;
+        next = current.replace(s.re, s.replaceString);
+      }
       if (next === current) continue;
+      if (s.re) {
+        try {
+          const flags = s.re.flags.includes('g') ? s.re.flags : `${s.re.flags}g`;
+          const hits = current.match(new RegExp(s.re.source, flags));
+          if (hits?.length) matchCount = hits.length;
+        } catch { /* ignore */ }
+      }
       const deltaChars = Math.max(0, current.length - next.length);
       matched.push({
         id: s.id,
         name: s.name,
         scope: s.scope,
-        matchCount: hits.length,
+        matchCount,
         removedChars: deltaChars,
       });
       current = next;
@@ -853,7 +892,7 @@ async function collectHistoryItems(mods, targetMesId = null) {
     ? Math.min(chat.length - 1, Number(targetMesId))
     : chat.length - 1;
 
-  const activePromptRegexes = getActivePromptRegexScripts();
+  const activePromptRegexes = getActivePromptRegexScripts(mods);
   const visibleMessages = [];
   for (let i = 0; i <= maxIdx; i++) {
     const m = chat[i];
@@ -865,7 +904,7 @@ async function collectHistoryItems(mods, targetMesId = null) {
     const sentText = applyPromptRegex(mods, rawText, isUser, depth);
     const wasFiltered = sentText !== rawText;
     const matchedRegexes = wasFiltered
-      ? traceMatchedRegexes(rawText, isUser, depth, activePromptRegexes)
+      ? traceMatchedRegexes(mods, rawText, isUser, depth, activePromptRegexes)
       : [];
     visibleMessages.push({
       mesId: i,

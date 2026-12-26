@@ -7,6 +7,7 @@
 
 import { getSTContext, countTokensBatch } from './src/tokenizer.js';
 import { loadSTModules, LEAK_RULES } from './src/collector.js';
+import { clearAllTokenLensRegexes, getMergedRegexRules, MERGED_REGEX_NAME } from './src/actions.js';
 import { TokenLensUI } from './src/ui.js';
 
 const MODULE_NAME = 'tokenlens';
@@ -274,7 +275,7 @@ function injectExtensionSettingsPanel() {
             <div class="tl-jelly-title-wrap">
               <div class="tl-jelly-title-line">
                 <span class="tl-jelly-title">Token 透视镜</span>
-                <span class="tl-jelly-ver">v1.4.3</span>
+                <span class="tl-jelly-ver">v1.4.4</span>
               </div>
               <div class="tl-jelly-sub">by 克制 · 实发拆解 / 原地开关 / 正则体检</div>
             </div>
@@ -320,6 +321,21 @@ function injectExtensionSettingsPanel() {
             <div class="tl-jelly-row-left">
               <div class="tl-jelly-ico">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9.5 9.5 5 5M14.5 9.5l-5 5"/>
+                </svg>
+              </div>
+              <div class="tl-jelly-text">
+                <div class="tl-jelly-name">插件屏蔽正则管理</div>
+                <div class="tl-jelly-desc" id="tl-regex-desc">一键彻底删除本插件创建的所有屏蔽正则并还原</div>
+              </div>
+            </div>
+            <button type="button" class="tl-jelly-pill" id="tl-clear-regex-btn">彻底清除</button>
+          </div>
+
+          <div class="tl-jelly-row">
+            <div class="tl-jelly-row-left">
+              <div class="tl-jelly-ico">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 11v6M14 11v6"/>
                 </svg>
               </div>
@@ -342,6 +358,16 @@ function injectExtensionSettingsPanel() {
       mutedEl.textContent = mutedCount > 0
         ? `当前有 ${mutedCount} 项扩展注入处于静音状态`
         : '当前无静音项，可随时一键恢复';
+    }
+    const regexEl = wrapper.querySelector('#tl-regex-desc');
+    if (regexEl) {
+      const ctx = getSTContext();
+      const globalList = Array.isArray(ctx?.extensionSettings?.regex) ? ctx.extensionSettings.regex : [];
+      const hasNative = globalList.some(s => s && (s.scriptName === MERGED_REGEX_NAME || String(s.scriptName || '').startsWith('TokenLens-')));
+      const ruleCount = getMergedRegexRules().length;
+      regexEl.textContent = (hasNative || ruleCount > 0)
+        ? `当前已写入 ${ruleCount} 条屏蔽子项（点击可彻底删除并还原）`
+        : '当前未创建任何插件屏蔽正则';
     }
     const snapsEl = wrapper.querySelector('#tl-snaps-desc');
     if (snapsEl) {
@@ -379,6 +405,11 @@ function injectExtensionSettingsPanel() {
     savePluginSettings();
     syncCounts();
     window.toastr?.success?.(`已恢复 ${keys.length} 项扩展注入`, 'Token透视镜');
+  });
+
+  wrapper.querySelector('#tl-clear-regex-btn').addEventListener('click', async () => {
+    await clearAllTokenLensRegexes();
+    syncCounts();
   });
 
   wrapper.querySelector('#tl-clear-snaps-btn').addEventListener('click', () => {

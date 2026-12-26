@@ -13,6 +13,7 @@ import {
   jumpToNative,
   createPromptOnlyRegex,
   removeMergedRegexRule,
+  clearAllTokenLensRegexes,
   getMergedRegexRules,
   normalizeCustomRuleInput,
   MERGED_REGEX_NAME,
@@ -923,6 +924,7 @@ export class TokenLensUI {
               <button type="button" data-tl-rm-merged="${esc(r.id)}" title="从统一屏蔽正则中移出">×</button>
             </span>
           `).join('')}
+          <button type="button" class="tl-floor-pill" data-tl-clear-merged title="彻底删除 TokenLens 创建的屏蔽正则并恢复">全部清空</button>
         </div>
       `);
     }
@@ -1255,6 +1257,12 @@ export class TokenLensUI {
     listEl.querySelectorAll('[data-tl-rm-merged]').forEach(btn => {
       btn.addEventListener('click', async () => {
         await removeMergedRegexRule(btn.dataset.tlRmMerged);
+        await this.refresh();
+      });
+    });
+    listEl.querySelectorAll('[data-tl-clear-merged]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        await clearAllTokenLensRegexes();
         await this.refresh();
       });
     });

@@ -685,6 +685,23 @@ export const MERGED_REGEX_NAME = 'TokenLens-统一屏蔽不发给AI';
  * @param {string} rawInput
  * @returns {{ label: string, body: string, findRegex: string } | null}
  */
+function isDangerousRegexBody(body) {
+  const b = String(body || '').trim();
+  if (!b) return true;
+  if (/^\^?(\.\*|\.\+|\[\\s\\S\]\*|\[\\s\\S\]\+)\$?$/.test(b)) return true;
+  if (/^\||\|$|(?<!\\)\|\|/.test(b)) return true;
+  // Test against a sample normal prose string — if it matches the entire prose, reject!
+  try {
+    const re = new RegExp(b, 'gi');
+    const sample = '这是一段普通对话正文内容，没有任何特殊标签。Hello world.';
+    const after = sample.replace(re, '').trim();
+    if (after.length === 0) return true;
+  } catch {
+    return true;
+  }
+  return false;
+}
+
 export function normalizeCustomRuleInput(rawInput) {
   const trimmed = String(rawInput || '').trim();
   if (!trimmed) return null;
@@ -692,6 +709,7 @@ export function normalizeCustomRuleInput(rawInput) {
   // Case 1: Full `/pattern/flags` literal
   const lit = trimmed.match(/^\/([\s\S]+)\/([gimsuy]*)$/);
   if (lit) {
+    if (isDangerousRegexBody(lit[1])) return null;
     try {
       new RegExp(lit[1], lit[2] || 'gi');
       return {
@@ -717,6 +735,7 @@ export function normalizeCustomRuleInput(rawInput) {
   }
 
   // Case 3: Raw regex body without slashes
+  if (isDangerousRegexBody(trimmed)) return null;
   try {
     new RegExp(trimmed, 'gi');
     return {
@@ -747,6 +766,20 @@ export function getMergedRegexRules() {
   return [...getMergedRulesStore()];
 }
 
+async function tryRefreshSTRegexUI(ctx) {
+  try {
+    const mods = await loadSTModules();
+    (mods.script?.saveSettingsDebounced || ctx?.saveSettingsDebounced)?.();
+  } catch { /* ignore */ }
+  // Notify SillyTavern Regex UI if loaded so the script is immediately visible in the native panel
+  try {
+    const regexUi = await import('../../../regex/index.js');
+    if (typeof regexUi?.renderRegexScripts === 'function') {
+      await regexUi.renderRegexScripts();
+    }
+  } catch { /* ignore if ST version doesn't export renderRegexScripts */ }
+}
+
 async function syncMergedRegexToST() {
   const ctx = getSTContext();
   const extSettings = ctx?.extensionSettings;
@@ -754,15 +787,16 @@ async function syncMergedRegexToST() {
   if (!Array.isArray(extSettings.regex)) extSettings.regex = [];
 
   const rules = getMergedRulesStore();
-  let script = extSettings.regex.find(s => s && s.scriptName === MERGED_REGEX_NAME);
+  const scriptIdx = extSettings.regex.findIndex(s => s && s.scriptName === MERGED_REGEX_NAME);
+  let script = scriptIdx >= 0 ? extSettings.regex[scriptIdx] : null;
 
   if (!rules.length) {
-    if (script) script.disabled = true;
-    try {
-      const mods = await loadSTModules();
-      (mods.script?.saveSettingsDebounced || ctx?.saveSettingsDebounced)?.();
-    } catch { /* ignore */ }
-    return { id: script?.id || '', scriptName: MERGED_REGEX_NAME, count: 0 };
+    // Completely remove from ST global regex list so no zombie script remains
+    if (scriptIdx >= 0) {
+      extSettings.regex.splice(scriptIdx, 1);
+    }
+    await tryRefreshSTRegexUI(ctx);
+    return { id: '', scriptName: MERGED_REGEX_NAME, count: 0 };
   }
 
   const combinedBody = rules.length === 1
@@ -775,6 +809,7 @@ async function syncMergedRegexToST() {
     script.disabled = false;
     script.promptOnly = true;
     script.markdownOnly = false;
+    script.runOnEdit = false;
     script.replaceString = '';
     script.placement = [1, 2];
   } else {
@@ -791,7 +826,7 @@ async function syncMergedRegexToST() {
       disabled: false,
       markdownOnly: false,
       promptOnly: true,
-      runOnEdit: true,
+      runOnEdit: false,
       substituteRegex: 0,
       minDepth: null,
       maxDepth: null,
@@ -799,10 +834,7 @@ async function syncMergedRegexToST() {
     extSettings.regex.push(script);
   }
 
-  try {
-    const mods = await loadSTModules();
-    (mods.script?.saveSettingsDebounced || ctx?.saveSettingsDebounced)?.();
-  } catch { /* ignore */ }
+  await tryRefreshSTRegexUI(ctx);
   return { id: String(script.id || ''), scriptName: MERGED_REGEX_NAME, count: rules.length };
 }
 
@@ -812,7 +844,9 @@ async function syncMergedRegexToST() {
  */
 export async function createPromptOnlyRegex({ id, label, scriptName, findRegex }) {
   const body = extractRegexBody(findRegex);
-  if (!body) throw new Error('无效的正则表达式');
+  if (!body || isDangerousRegexBody(body)) {
+    throw new Error('该正则过于宽泛或语法无效（可能误伤正常正文），已拦截创建');
+  }
   const rules = getMergedRulesStore();
   const ruleId = id || `custom-${Date.now()}`;
   const ruleLabel = label || scriptName || '自定义规则';
@@ -826,7 +860,7 @@ export async function createPromptOnlyRegex({ id, label, scriptName, findRegex }
   }
 
   const res = await syncMergedRegexToST();
-  toast('success', `已合并「${ruleLabel}」进「${MERGED_REGEX_NAME}」（共 ${res.count} 项，仅占 1 条酒馆正则）`);
+  toast('success', `已合并「${ruleLabel}」进「${MERGED_REGEX_NAME}」（共 ${res.count} 项，仅影响后端发给 AI）`);
   return { id: res.id, scriptName: res.scriptName, existed: Boolean(existing) };
 }
 
@@ -838,6 +872,48 @@ export async function removeMergedRegexRule(ruleId) {
   await syncMergedRegexToST();
   toast('info', `已从统一屏蔽正则中移出「${removed.label}」`);
   return true;
+}
+
+/**
+ * Emergency one-click reset: completely delete ALL regexes ever created by
+ * TokenLens (`TokenLens-统一屏蔽不发给AI` and any legacy `TokenLens-不发送*`)
+ * from SillyTavern's `extensionSettings.regex`, clear `mergedRules`, and reload UI.
+ */
+export async function clearAllTokenLensRegexes() {
+  const ctx = getSTContext();
+  const extSettings = ctx?.extensionSettings;
+  let removedScripts = 0;
+
+  if (extSettings?.tokenlens) {
+    extSettings.tokenlens.mergedRules = [];
+  }
+
+  if (Array.isArray(extSettings?.regex)) {
+    for (let i = extSettings.regex.length - 1; i >= 0; i--) {
+      const s = extSettings.regex[i];
+      const name = String(s?.scriptName || '');
+      if (name === MERGED_REGEX_NAME || name.startsWith('TokenLens-')) {
+        extSettings.regex.splice(i, 1);
+        removedScripts++;
+      }
+    }
+  }
+
+  await tryRefreshSTRegexUI(ctx);
+
+  // Re-render current chat view if ST exposes reloadCurrentChat so display restores immediately
+  try {
+    if (typeof ctx?.reloadCurrentChat === 'function') {
+      await ctx.reloadCurrentChat();
+    }
+  } catch { /* ignore */ }
+
+  if (removedScripts > 0) {
+    toast('success', `已彻底清除 ${removedScripts} 条 TokenLens 创建的正则并刷新聊天视图`);
+  } else {
+    toast('info', '已清空 TokenLens 屏蔽规则记录（当前酒馆全局正则中已无本插件正则）');
+  }
+  return removedScripts;
 }
 
 /**

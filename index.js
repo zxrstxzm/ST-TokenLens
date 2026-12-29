@@ -8,17 +8,23 @@
 import { getSTContext, countTokensBatch } from './src/tokenizer.js';
 import { loadSTModules, LEAK_RULES } from './src/collector.js';
 import { clearAllTokenLensRegexes, getMergedRegexRules, MERGED_REGEX_NAME } from './src/actions.js';
+import {
+  loadAllPrefs,
+  loadAllSnapshots,
+  saveSnapshotRecord,
+  clearAllSnapshotRecords,
+} from './src/storage.js';
 import { TokenLensUI } from './src/ui.js';
 
 const MODULE_NAME = 'tokenlens';
-const SNAPSHOT_STORAGE_KEY = 'st_tokenlens_snapshots_v1';
-const MAX_STORED_SNAPSHOTS = 35;
+const MAX_STORED_SNAPSHOTS = 80;
 
 const state = {
   snapshots: new Map(), // key: `${chatId}::${mesId}` -> snapshot
   pending: null,
   ui: null,
   chatObserver: null,
+  syncSettingsCounts: null,
   initialized: false,
 };
 
@@ -31,31 +37,18 @@ function snapKey(mesId, chatId = currentChatId()) {
   return `${chatId}::${mesId}`;
 }
 
-function loadStoredSnapshots() {
+async function hydrateStorageFromIDB() {
   try {
-    const raw = localStorage.getItem(SNAPSHOT_STORAGE_KEY);
-    if (!raw) return;
-    const arr = JSON.parse(raw);
-    if (!Array.isArray(arr)) return;
-    for (const [k, v] of arr) {
-      if (k && v) state.snapshots.set(k, v);
+    await loadAllPrefs();
+    const loaded = await loadAllSnapshots(MAX_STORED_SNAPSHOTS);
+    for (const [k, v] of loaded.entries()) {
+      if (!state.snapshots.has(k)) {
+        state.snapshots.set(k, v);
+      }
     }
-  } catch { /* ignore corrupted storage */ }
-}
-
-function persistSnapshots() {
-  try {
-    const entries = [...state.snapshots.entries()].slice(-MAX_STORED_SNAPSHOTS);
-    state.snapshots = new Map(entries);
-    localStorage.setItem(SNAPSHOT_STORAGE_KEY, JSON.stringify(entries));
-  } catch {
-    // If localStorage quota is exceeded, trim older entries aggressively
-    try {
-      const entries = [...state.snapshots.entries()].slice(-10);
-      state.snapshots = new Map(entries);
-      localStorage.setItem(SNAPSHOT_STORAGE_KEY, JSON.stringify(entries));
-    } catch { /* ignore */ }
-  }
+    scanAllMessages();
+    state.syncSettingsCounts?.();
+  } catch { /* ignore */ }
 }
 
 function getPluginSettings() {
@@ -171,8 +164,10 @@ async function commitPendingToMessage(mesId) {
     } catch { /* ignore */ }
   }
 
-  state.snapshots.set(snapKey(mesId), snap);
-  persistSnapshots();
+  const key = snapKey(mesId);
+  state.snapshots.set(key, snap);
+  void saveSnapshotRecord(key, snap, state.snapshots, MAX_STORED_SNAPSHOTS);
+  state.syncSettingsCounts?.();
   injectButtonOnMessage(document.querySelector(`.mes[mesid="${mesId}"]`));
 }
 
@@ -275,7 +270,7 @@ function injectExtensionSettingsPanel() {
             <div class="tl-jelly-title-wrap">
               <div class="tl-jelly-title-line">
                 <span class="tl-jelly-title">Token 透视镜</span>
-                <span class="tl-jelly-ver">v1.4.4</span>
+                <span class="tl-jelly-ver">v1.5.0</span>
               </div>
               <div class="tl-jelly-sub">by 克制 · 实发拆解 / 原地开关 / 正则体检</div>
             </div>
@@ -340,8 +335,8 @@ function injectExtensionSettingsPanel() {
                 </svg>
               </div>
               <div class="tl-jelly-text">
-                <div class="tl-jelly-name">历史实发快照</div>
-                <div class="tl-jelly-desc" id="tl-snaps-desc">当前已缓存 ${state.snapshots.size} 条楼层实发快照</div>
+                <div class="tl-jelly-name">历史实发快照（IndexedDB）</div>
+                <div class="tl-jelly-desc" id="tl-snaps-desc">当前已存 ${state.snapshots.size} 条楼层实发快照（零 localStorage 占用）</div>
               </div>
             </div>
             <button type="button" class="tl-jelly-pill" id="tl-clear-snaps-btn">清空缓存</button>
@@ -371,9 +366,10 @@ function injectExtensionSettingsPanel() {
     }
     const snapsEl = wrapper.querySelector('#tl-snaps-desc');
     if (snapsEl) {
-      snapsEl.textContent = `当前已缓存 ${state.snapshots.size} 条楼层实发快照`;
+      snapsEl.textContent = `当前已存 ${state.snapshots.size} 条楼层实发快照（零 localStorage 占用）`;
     }
   };
+  state.syncSettingsCounts = syncCounts;
 
   wrapper.querySelector('.inline-drawer-toggle')?.addEventListener('click', syncCounts);
   syncCounts();
@@ -412,12 +408,12 @@ function injectExtensionSettingsPanel() {
     syncCounts();
   });
 
-  wrapper.querySelector('#tl-clear-snaps-btn').addEventListener('click', () => {
+  wrapper.querySelector('#tl-clear-snaps-btn').addEventListener('click', async () => {
     state.snapshots.clear();
-    try { localStorage.removeItem(SNAPSHOT_STORAGE_KEY); } catch { /* ignore */ }
+    await clearAllSnapshotRecords();
     scanAllMessages();
     syncCounts();
-    window.toastr?.success?.('已清空所有历史消息快照缓存', 'Token透视镜');
+    window.toastr?.success?.('已清空 IndexedDB 中的所有历史消息快照', 'Token透视镜');
   });
 
   host.appendChild(wrapper);
@@ -545,8 +541,6 @@ function init() {
   if (state.initialized) return;
   state.initialized = true;
 
-  loadStoredSnapshots();
-
   const runtime = {
     get mutedExtensions() {
       return getPluginSettings().mutedExtensions;
@@ -568,15 +562,16 @@ function init() {
   registerSlashCommand();
   scanAllMessages();
   observeChatDom();
+  void hydrateStorageFromIDB();
 
   // Expose convenient global handle for debugging or interoperability
   window.STTokenLens = {
-    version: '1.0.0',
+    version: '1.5.0',
     openLive: () => state.ui?.open({ mesId: null }),
     openMessage: (mesId) => state.ui?.open({ mesId }),
   };
 
-  console.log('[ST-TokenLens] v1.0.0 initialized.');
+  console.log('[ST-TokenLens] v1.5.0 initialized (IndexedDB storage).');
 }
 
 if (typeof window.jQuery === 'function') {

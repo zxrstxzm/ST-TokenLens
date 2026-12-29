@@ -335,14 +335,38 @@
     { name:'布偶团子', coat:0xfff8ef, shadow:0x978b9a, iris:0x5865c1, glint:0x8edfff, tilt:-0.05, side:-1 },
   ];
 
+  function readPref(key, fallback = null) {
+    try {
+      const store = globalThis.STTokenLensStorage;
+      if (store?.getPref) return store.getPref(key, fallback);
+    } catch { /* ignore */ }
+    return fallback;
+  }
+  function writePref(key, value) {
+    try {
+      const store = globalThis.STTokenLensStorage;
+      if (store?.setPref) store.setPref(key, value);
+    } catch { /* ignore */ }
+  }
+  function deletePref(key) {
+    try {
+      const store = globalThis.STTokenLensStorage;
+      if (store?.removePref) store.removePref(key);
+    } catch { /* ignore */ }
+  }
+
   const poseKey = 'st-tokenlens.cat-pose.v1';
   const mobile = matchMedia('(pointer: coarse), (max-width: 640px)');
   // Use the loaf as the first mobile companion.
   let pose = mobile.matches ? 1 : 0;
-  try {
-    const stored = Number(localStorage.getItem(poseKey) ?? pose);
-    if (Number.isInteger(stored) && poses[stored]) pose = stored;
-  } catch { /* Storage is optional. */ }
+  function hydrateCatPrefs() {
+    const storedPose = Number(readPref(poseKey, pose));
+    if (Number.isInteger(storedPose) && poses[storedPose]) pose = storedPose;
+    const savedStyle = readPref(imgStyleKey, null);
+    if (savedStyle === 'voxel' || savedStyle === 'standee') imgStyle = savedStyle;
+    const savedSlot = readPref(activeSlotKey, null);
+    if (savedSlot) activeSlotId = String(savedSlot);
+  }
 
   // Breadth-first distance to transparent space. Neighbours differ by at most
   // one voxel, so only the two faces and the outside edge need to be stored.
@@ -544,11 +568,7 @@
   let imgStyle = 'standee'; // 'standee' (HD 3D acrylic) | 'voxel' (pixel particles)
   const imgStyleKey = 'st-tokenlens.img-style.v1';
   const activeSlotKey = 'st-tokenlens.active-slot.v1';
-  try {
-    const savedStyle = localStorage.getItem(imgStyleKey);
-    if (savedStyle === 'voxel' || savedStyle === 'standee') imgStyle = savedStyle;
-    activeSlotId = localStorage.getItem(activeSlotKey) || null;
-  } catch { /* optional */ }
+  hydrateCatPrefs();
 
   // Lightweight IndexedDB store for multi-slot standee/image collection
   const IDB_NAME = 'STTokenLensGalleryDB';
@@ -623,10 +643,8 @@
 
   function persistActiveSlotId(id) {
     activeSlotId = id || null;
-    try {
-      if (activeSlotId) localStorage.setItem(activeSlotKey, activeSlotId);
-      else localStorage.removeItem(activeSlotKey);
-    } catch { /* optional */ }
+    if (activeSlotId) writePref(activeSlotKey, activeSlotId);
+    else deletePref(activeSlotKey);
   }
 
   function buildStandeeCutout(hdCanvasRaw, hdBg, keep) {
@@ -1025,10 +1043,10 @@
     const tags = [...stage.querySelectorAll('.tl-callout')];
     const motion = matchMedia('(prefers-reduced-motion: reduce)');
 
+    hydrateCatPrefs();
     const motionBtn = stage.querySelector('[data-pixel="motion"]');
     const motionKey = 'st-tokenlens.still.v1';
-    let preference = null;
-    try { preference = localStorage.getItem(motionKey); } catch { /* optional */ }
+    let preference = readPref(motionKey, null);
     let paused = preference === null ? (mobile.matches || motion.matches) : preference === 'true';
     const controller = new AbortController();
     const listen = (el, name, fn) => el.addEventListener(name, fn, { signal:controller.signal });
@@ -1206,7 +1224,7 @@
       pose = i;
       picture = null;
       persistActiveSlotId(null);
-      try { localStorage.setItem(poseKey,String(i)); } catch { /* session only */ }
+      writePref(poseKey, String(i));
       changeMode(false);
       choose.focus({ preventScroll:true });
     }));
@@ -1292,7 +1310,7 @@
     listen(motionBtn, 'click', () => {
       paused = !paused;
       preference = String(paused);
-      try { localStorage.setItem(motionKey, preference); } catch { /* optional */ }
+      writePref(motionKey, preference);
       changeMode(!paused && !!picture);
     });
     async function saveCurrentSlotMeta() {
@@ -1303,7 +1321,7 @@
     }
     listen(imgStyleBtn, 'click', () => {
       imgStyle = imgStyle === 'standee' ? 'voxel' : 'standee';
-      try { localStorage.setItem(imgStyleKey, imgStyle); } catch { /* optional */ }
+      writePref(imgStyleKey, imgStyle);
       changeMode(true);
       void saveCurrentSlotMeta();
     });

@@ -20,6 +20,7 @@ import {
   jumpToRegexPanel,
   toggleInjectionScrub,
 } from './actions.js';
+import { getPref, setPref } from './storage.js';
 import './catFigurine.js';
 const { buildCatFigurineHTML, bindCatFigurineInteractions } = globalThis.STTokenLensCat;
 
@@ -338,7 +339,7 @@ export class TokenLensUI {
     const defaultTop = Math.round(vp.safeTop + Math.max(8, (vp.height - vp.safeTop - vp.safeBottom - defaultH) * 0.35));
 
     try {
-      const saved = JSON.parse(localStorage.getItem(GEOM_STORAGE_KEY) || 'null');
+      const saved = getPref(GEOM_STORAGE_KEY, null);
       if (saved && Number.isFinite(saved.width) && Number.isFinite(saved.height)) {
         return {
           width: saved.width,
@@ -354,7 +355,7 @@ export class TokenLensUI {
   saveGeometry() {
     if (!this.geom) return;
     try {
-      localStorage.setItem(GEOM_STORAGE_KEY, JSON.stringify(this.geom));
+      setPref(GEOM_STORAGE_KEY, this.geom);
     } catch { /* ignore */ }
   }
 

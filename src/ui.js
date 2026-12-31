@@ -1015,10 +1015,23 @@ export class TokenLensUI {
       const blocksHtml = blocks.length
         ? blocks.map(b => {
             const isSel = selSet.has(b.index);
-            const previewText = b.text.length > 260 ? `${b.text.slice(0, 140)} … ${b.text.slice(-90)}` : b.text;
+            if (b.wrapperTag) {
+              return `
+                <div class="tl-learn-block tl-learn-wrapper ${isSel ? 'is-selected' : ''}" data-tl-learn-block="${b.index}">
+                  <span class="tl-learn-div-tag">整块 &lt;${esc(b.wrapperTag)}&gt;</span>
+                  <span class="tl-learn-block-txt">点此选中整段 &lt;${esc(b.wrapperTag)}&gt;…&lt;/${esc(b.wrapperTag)}&gt;（共 ${fmtNum(b.text.length)} 字，内部已展开在下方）</span>
+                </div>
+              `;
+            }
+            const previewText = b.text.length > 520 ? `${b.text.slice(0, 320)} … ${b.text.slice(-160)}` : b.text;
+            const badge = b.isDivider
+              ? '<span class="tl-learn-div-tag">分隔线</span>'
+              : b.insideTag
+                ? `<span class="tl-learn-div-tag">&lt;${esc(b.insideTag)}&gt; 内</span>`
+                : '';
             return `
               <div class="tl-learn-block ${isSel ? 'is-selected' : ''} ${b.isDivider ? 'is-divider' : ''}" data-tl-learn-block="${b.index}">
-                ${b.isDivider ? '<span class="tl-learn-div-tag">分隔线</span>' : ''}
+                ${badge}
                 <span class="tl-learn-block-txt">${esc(previewText)}</span>
               </div>
             `;

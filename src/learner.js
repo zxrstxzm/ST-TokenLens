@@ -18,21 +18,37 @@ export function sanitizeRegexBodyForST(body) {
   return String(body || '').replace(/(?<!\\)\//g, '\\/');
 }
 
+const OUTER_WRAPPER_TAGS = new Set([
+  'content',
+  'story',
+  'main',
+  'narrative',
+  'body',
+  'response',
+  'output',
+  'text',
+  'article',
+  'prose',
+  'message',
+  'chapter',
+]);
+
 /**
  * Split a message into clickable semantic blocks for effortless mobile selection:
- * 1) Keeps multi-line paired XML tags (`<tag>...</tag>`) and comments (`<!-- ... -->`, `<-! ... >`)
- *    intact as single atomic blocks even when they contain blank lines inside.
- * 2) Splits cleanly before/after delimiter blocks (e.g. `▧VOICE_NOTE:...`, `▧INS_CHAT_START▧...`,
- *    `<tag...>`) even when there is NO blank line separating them from adjacent prose.
- * 3) Separates standalone short divider lines (`┄`, `───`, etc.).
+ * 1) Automatically unpacks outer prose-wrapper tags (like `<content>...</content>` or any
+ *    large wrapper tag containing inner tags/paragraphs) so users can see and click EVERY
+ *    inner tag, comment, card, or paragraph inside `<content>`, while ALSO offering a quick
+ *    shortcut pill for the outer wrapper tag itself (handy for Whitelist mode).
+ * 2) Keeps compact leaf XML tags (`<details>`, `<thinking>`, `<image>`, `<pocket_status>`, etc.)
+ *    and comments (`<!-- ... -->`, `<-! ... >`) intact as single clickable blocks.
+ * 3) Splits cleanly before/after non-XML delimiter blocks (e.g. `▧VOICE_NOTE:...`,
+ *    `▧INS_CHAT_START▧...`) even without blank lines, and separates divider lines (`┄`).
  */
-export function splitMessageIntoBlocks(text) {
+export function splitMessageIntoBlocks(text, _depth = 0) {
   const raw = String(text || '');
   if (!raw.trim()) return [];
 
-  // Step 1: Tokenize atomic multi-line blocks (paired XML tags, comments, or symbol-wrapped blocks)
-  // vs plain text segments between them.
-  const atomicRe = /(<([a-zA-Z][a-zA-Z0-9_:-]*)\b[^>]*>[\s\S]*?<\/\2>|<!--[\s\S]*?-->|<-![\s\S]*?>|<!-[\s\S]*?->)/g;
+  const atomicRe = /(<([a-zA-Z][a-zA-Z0-9_:-]*)\b[^>]*>([\s\S]*?)<\/\2>|<!--[\s\S]*?-->|<-![\s\S]*?>|<!-[\s\S]*?->)/g;
   const segments = [];
   let cursor = 0;
   let m;
@@ -40,7 +56,12 @@ export function splitMessageIntoBlocks(text) {
     if (m.index > cursor) {
       segments.push({ atomic: false, text: raw.slice(cursor, m.index) });
     }
-    segments.push({ atomic: true, text: m[0] });
+    segments.push({
+      atomic: true,
+      text: m[0],
+      tagName: m[2] || '',
+      innerText: m[3] ?? '',
+    });
     cursor = m.index + m[0].length;
   }
   if (cursor < raw.length) {
@@ -48,30 +69,54 @@ export function splitMessageIntoBlocks(text) {
   }
 
   const blocks = [];
-  const pushBlock = (txt, isDivider = false) => {
+  const pushBlock = (txt, opts = {}) => {
     const clean = String(txt || '').trim();
     if (!clean) return;
     blocks.push({
       index: blocks.length,
       text: clean,
-      isDivider: isDivider || (/^[┄┈─━═\-_*·~\s]+$/.test(clean) && clean.length <= 24),
+      isDivider: Boolean(opts.isDivider) || (/^[┄┈─━═\-_*·~\s]+$/.test(clean) && clean.length <= 24),
+      wrapperTag: opts.wrapperTag || '',
+      insideTag: opts.insideTag || '',
     });
   };
 
-  // Detect lines that start a special non-XML delimiter block (e.g. ▧VOICE_NOTE:, ▧INS_CHAT_START▧)
   const isSpecialMarkerLine = (line) =>
     /^([^\w\s\u4e00-\u9fff<>]{1,4}\s*[A-Za-z0-9_:-]{2,32}|[\[【《]{1,2}[A-Za-z0-9_\u4e00-\u9fff-]{1,16}[\]】》]{1,2})/.test(line);
 
   for (const seg of segments) {
     if (seg.atomic) {
-      pushBlock(seg.text, false);
+      const tagLower = String(seg.tagName || '').toLowerCase();
+      const inner = String(seg.innerText || '');
+      const hasInnerTags = /<[a-zA-Z][a-zA-Z0-9_:-]*\b[^>]*>[\s\S]*?<\/[a-zA-Z]|<!--|<-!|[^\w\s\u4e00-\u9fff<>]{1,3}[A-Z][A-Z0-9_]{2,}/.test(inner);
+      const shouldUnpack = _depth < 2 && seg.tagName && (
+        OUTER_WRAPPER_TAGS.has(tagLower) ||
+        (inner.length > 320 && (hasInnerTags || /\r?\n\s*\r?\n/.test(inner)))
+      );
+
+      if (shouldUnpack) {
+        // Expose a compact outer-wrapper marker block (so Whitelist mode can still select `<content>`)
+        pushBlock(seg.text, { wrapperTag: seg.tagName });
+        // And unpack all inner paragraphs / inner tags / inner comments so nothing is hidden!
+        const innerBlocks = splitMessageIntoBlocks(inner, _depth + 1);
+        for (const ib of innerBlocks) {
+          pushBlock(ib.text, {
+            isDivider: ib.isDivider,
+            wrapperTag: ib.wrapperTag,
+            insideTag: ib.insideTag || seg.tagName,
+          });
+        }
+      } else {
+        pushBlock(seg.text);
+      }
       continue;
     }
+
     const lines = seg.text.split(/\r?\n/);
     let buf = [];
     const flush = () => {
       if (buf.length) {
-        pushBlock(buf.join('\n'), false);
+        pushBlock(buf.join('\n'));
         buf = [];
       }
     };
@@ -83,16 +128,14 @@ export function splitMessageIntoBlocks(text) {
       }
       if (/^[┄┈─━═\-_*·~]{1,24}$/.test(trimmed)) {
         flush();
-        pushBlock(trimmed, true);
+        pushBlock(trimmed, { isDivider: true });
         continue;
       }
-      // If a special marker line starts right after prose with no blank line, split cleanly
       if (isSpecialMarkerLine(trimmed)) {
         flush();
-        // If this marker line also contains its own closing marker on the same line, keep it as its own block
         const hasTailMarker = /([^\w\s\u4e00-\u9fff<>]{1,4}\s*[A-Za-z0-9_:-]{2,32}\s*[^\w\s\u4e00-\u9fff]{0,3})$/.test(trimmed);
         if (hasTailMarker && trimmed.length >= 16) {
-          pushBlock(trimmed, false);
+          pushBlock(trimmed);
           continue;
         }
       }

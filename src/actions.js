@@ -6,6 +6,7 @@
 
 import { getSTContext } from './tokenizer.js';
 import { loadSTModules, getActivePromptOrder } from './collector.js';
+import { sanitizeRegexBodyForST } from './learner.js';
 
 function toast(kind, msg) {
   const api = window.toastr;
@@ -787,21 +788,26 @@ async function syncMergedRegexToST() {
   if (!Array.isArray(extSettings.regex)) extSettings.regex = [];
 
   const rules = getMergedRulesStore();
+  // Only blacklist (`exclude`) rules sync into ST's single replace-with-empty regex;
+  // whitelist (`include`) rules AND all exclude rules are ALSO enforced via TokenLens's
+  // CHAT_COMPLETION_PROMPT_READY double-insurance guard.
+  const excludeRules = rules.filter(r => r && r.body && r.mode !== 'include');
   const scriptIdx = extSettings.regex.findIndex(s => s && s.scriptName === MERGED_REGEX_NAME);
   let script = scriptIdx >= 0 ? extSettings.regex[scriptIdx] : null;
 
-  if (!rules.length) {
+  if (!excludeRules.length) {
     // Completely remove from ST global regex list so no zombie script remains
     if (scriptIdx >= 0) {
       extSettings.regex.splice(scriptIdx, 1);
     }
     await tryRefreshSTRegexUI(ctx);
-    return { id: '', scriptName: MERGED_REGEX_NAME, count: 0 };
+    return { id: '', scriptName: MERGED_REGEX_NAME, count: rules.length };
   }
 
-  const combinedBody = rules.length === 1
-    ? rules[0].body
-    : `(?:${rules.map(r => r.body).join('|')})`;
+  const sanitizedBodies = excludeRules.map(r => sanitizeRegexBodyForST(r.body));
+  const combinedBody = sanitizedBodies.length === 1
+    ? sanitizedBodies[0]
+    : `(?:${sanitizedBodies.join('|')})`;
   const findRegex = `/${combinedBody}/gi`;
 
   if (script) {
@@ -842,25 +848,56 @@ async function syncMergedRegexToST() {
  * Add (or update) a rule inside the single unified `TokenLens-统一屏蔽不发给AI`
  * prompt-only global regex so we never clutter SillyTavern's regex list.
  */
-export async function createPromptOnlyRegex({ id, label, scriptName, findRegex }) {
-  const body = extractRegexBody(findRegex);
-  if (!body || isDangerousRegexBody(body)) {
+export async function createPromptOnlyRegex({
+  id,
+  label,
+  scriptName,
+  findRegex,
+  mode = 'exclude',
+  head = '',
+  tail = '',
+  stripDivider = false,
+}) {
+  const body = sanitizeRegexBodyForST(extractRegexBody(findRegex));
+  const normalizedMode = mode === 'include' ? 'include' : 'exclude';
+  if (!body || (normalizedMode === 'exclude' && isDangerousRegexBody(body))) {
     throw new Error('该正则过于宽泛或语法无效（可能误伤正常正文），已拦截创建');
   }
+  try {
+    new RegExp(body, 'gi');
+  } catch {
+    throw new Error('正则表达式语法无效，请检查首尾特征');
+  }
+
   const rules = getMergedRulesStore();
   const ruleId = id || `custom-${Date.now()}`;
   const ruleLabel = label || scriptName || '自定义规则';
 
-  const existing = rules.find(r => r.id === ruleId || r.body === body);
+  const existing = rules.find(r => r.id === ruleId || (r.body === body && (r.mode || 'exclude') === normalizedMode));
   if (existing) {
     existing.label = ruleLabel;
     existing.body = body;
+    existing.mode = normalizedMode;
+    existing.head = head;
+    existing.tail = tail;
+    existing.stripDivider = Boolean(stripDivider);
   } else {
-    rules.push({ id: ruleId, label: ruleLabel, body });
+    rules.push({
+      id: ruleId,
+      label: ruleLabel,
+      body,
+      mode: normalizedMode,
+      head,
+      tail,
+      stripDivider: Boolean(stripDivider),
+    });
   }
 
   const res = await syncMergedRegexToST();
-  toast('success', `已合并「${ruleLabel}」进「${MERGED_REGEX_NAME}」（共 ${res.count} 项，仅影响后端发给 AI）`);
+  const modeHint = normalizedMode === 'include'
+    ? '仅发匹配块（白名单双保险生效）'
+    : `共 ${res.count} 项，已启用原生正则 + 发前双保险`;
+  toast('success', `已保存「${ruleLabel}」（${modeHint}）`);
   return { id: res.id, scriptName: res.scriptName, existed: Boolean(existing) };
 }
 

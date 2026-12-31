@@ -8,6 +8,7 @@
 import { getSTContext, countTokensBatch } from './src/tokenizer.js';
 import { loadSTModules, LEAK_RULES } from './src/collector.js';
 import { clearAllTokenLensRegexes, getMergedRegexRules, MERGED_REGEX_NAME } from './src/actions.js';
+import { applyTokenLensRulesToText } from './src/learner.js';
 import {
   loadAllPrefs,
   loadAllSnapshots,
@@ -270,7 +271,7 @@ function injectExtensionSettingsPanel() {
             <div class="tl-jelly-title-wrap">
               <div class="tl-jelly-title-line">
                 <span class="tl-jelly-title">Token 透视镜</span>
-                <span class="tl-jelly-ver">v1.5.0</span>
+                <span class="tl-jelly-ver">v1.6.0</span>
               </div>
               <div class="tl-jelly-sub">by 克制 · 实发拆解 / 原地开关 / 正则体检</div>
             </div>
@@ -483,11 +484,33 @@ function bindEvents() {
     });
   }
 
-  // Capture final Chat Completion prompt payload (ignore dryRun previews)
+  // Double-insurance outgoing prompt guard + capture final Chat Completion payload (ignore dryRun previews)
   if (eventTypes.CHAT_COMPLETION_PROMPT_READY) {
     eventSource.on(eventTypes.CHAT_COMPLETION_PROMPT_READY, (eventData) => {
       if (!eventData || eventData.dryRun) return;
       if (!state.pending) state.pending = createPendingCapture();
+
+      // Enforce TokenLens merged rules (both blacklist & whitelist) directly on outgoing user/assistant
+      // chat messages right before the API call, so rules ALWAYS take effect even if a Regex Preset
+      // overrides SillyTavern's global regex list (never mutates chat[].mes or UI display).
+      const activeRules = getMergedRegexRules();
+      if (activeRules.length && Array.isArray(eventData.chat)) {
+        for (const msg of eventData.chat) {
+          if (!msg || (msg.role !== 'user' && msg.role !== 'assistant')) continue;
+          if (typeof msg.content === 'string' && msg.content) {
+            const res = applyTokenLensRulesToText(msg.content, activeRules);
+            if (res.changed) msg.content = res.text;
+          } else if (Array.isArray(msg.content)) {
+            for (const part of msg.content) {
+              if (part && part.type === 'text' && typeof part.text === 'string' && part.text) {
+                const res = applyTokenLensRulesToText(part.text, activeRules);
+                if (res.changed) part.text = res.text;
+              }
+            }
+          }
+        }
+      }
+
       state.pending.extensionPrompts = cloneExtensionPrompts();
       if (Array.isArray(eventData.chat)) {
         state.pending.finalChat = eventData.chat.map(m => ({
@@ -566,12 +589,12 @@ function init() {
 
   // Expose convenient global handle for debugging or interoperability
   window.STTokenLens = {
-    version: '1.5.0',
+    version: '1.6.0',
     openLive: () => state.ui?.open({ mesId: null }),
     openMessage: (mesId) => state.ui?.open({ mesId }),
   };
 
-  console.log('[ST-TokenLens] v1.5.0 initialized (IndexedDB storage).');
+  console.log('[ST-TokenLens] v1.6.0 initialized (IndexedDB + Smart Learner + Dual-Guard).');
 }
 
 if (typeof window.jQuery === 'function') {

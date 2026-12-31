@@ -6,6 +6,7 @@
  */
 
 import { countTokens, countTokensBatch, getSTContext, getMaxContextTokens } from './tokenizer.js';
+import { applyTokenLensRulesToText } from './learner.js';
 
 export const CATEGORY_META = Object.freeze({
   preset: { id: 'preset', label: '预设条目', short: '预设', color: '#7c8cf8', icon: 'fa-sliders' },
@@ -911,6 +912,9 @@ async function collectHistoryItems(mods, targetMesId = null) {
     : chat.length - 1;
 
   const activePromptRegexes = getActivePromptRegexScripts(mods);
+  const tokenLensRules = Array.isArray(ctx?.extensionSettings?.tokenlens?.mergedRules)
+    ? ctx.extensionSettings.tokenlens.mergedRules
+    : [];
   const visibleMessages = [];
   for (let i = 0; i <= maxIdx; i++) {
     const m = chat[i];
@@ -919,11 +923,25 @@ async function collectHistoryItems(mods, targetMesId = null) {
     if (!rawText.trim()) continue;
     const depth = maxIdx - i;
     const isUser = Boolean(m.is_user);
-    const sentText = applyPromptRegex(mods, rawText, isUser, depth);
+    const afterST = applyPromptRegex(mods, rawText, isUser, depth);
+    const tlRes = tokenLensRules.length
+      ? applyTokenLensRulesToText(afterST, tokenLensRules)
+      : { text: afterST, changed: false, matchedLabels: [] };
+    const sentText = tlRes.text;
     const wasFiltered = sentText !== rawText;
     const matchedRegexes = wasFiltered
       ? traceMatchedRegexes(mods, rawText, isUser, depth, activePromptRegexes)
       : [];
+    if (tlRes.changed) {
+      const labelSummary = tlRes.matchedLabels.slice(0, 2).join('、');
+      matchedRegexes.push({
+        id: 'tl-dual-guard',
+        name: `TokenLens 双保险${labelSummary ? `·${labelSummary}` : ''}`,
+        scope: '插件',
+        matchCount: tlRes.matchedLabels.length || 1,
+        removedChars: Math.max(0, afterST.length - sentText.length),
+      });
+    }
     visibleMessages.push({
       mesId: i,
       msg: m,

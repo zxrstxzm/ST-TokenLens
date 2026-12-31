@@ -21,6 +21,12 @@ import {
   toggleInjectionScrub,
 } from './actions.js';
 import { getPref, setPref } from './storage.js';
+import {
+  splitMessageIntoBlocks,
+  learnFromSamples,
+  buildRuleFromBoundaries,
+  applyTokenLensRulesToText,
+} from './learner.js';
 import './catFigurine.js';
 const { buildCatFigurineHTML, bindCatFigurineInteractions } = globalThis.STTokenLensCat;
 
@@ -280,6 +286,15 @@ export class TokenLensUI {
       showCustomRegexBox: false,
       customRegexInput: '',
       customRegexMode: 'diff',
+      showLearnerBox: false,
+      learnerFloorIdx: 0,
+      learnerMode: 'exclude', // 'exclude' (blacklist) | 'include' (whitelist)
+      learnerSelectedBlocks: [], // sorted block indices selected in current floor
+      learnerSamples: [], // accumulated text samples for multi-sample LCP/LCS learning
+      learnerHead: '',
+      learnerTail: '',
+      learnerStripDivider: true,
+      learnerPreviewMode: 'diff',
       lastCreatedRegex: null, // { id, scriptName }
       drafts: new Map(),
       loading: false,
@@ -854,6 +869,9 @@ export class TokenLensUI {
           </div>
           <div class="tl-audit-head-actions">
             ${showBtn}
+            <button type="button" class="tl-btn tl-audit-btn ${this.state.showLearnerBox ? 'is-active' : ''}" data-tl-toggle-learner title="点选或划选不想发给 AI（或只想发给 AI）的段落，自动学习生成正则">
+              <i class="fa-solid fa-wand-magic-sparkles"></i><span>框选学习</span>
+            </button>
             <button type="button" class="tl-btn tl-audit-btn ${this.state.showCustomRegexBox ? 'is-active' : ''}" data-tl-toggle-custom-rx title="自由添加要屏蔽的标签名或正则表达式（自动合并进同一条正则）">
               <i class="fa-solid fa-plus"></i><span>自定义</span>
             </button>
@@ -902,6 +920,9 @@ export class TokenLensUI {
             <span>${audit.engineAvailable ? '当前楼层暂无被「仅影响后端提示词」正则过滤掉的内容' : '未检测到酒馆正则引擎，当前按原始聊天正文估算'}</span>
           </div>
           <div class="tl-audit-head-actions">
+            <button type="button" class="tl-btn tl-audit-btn ${this.state.showLearnerBox ? 'is-active' : ''}" data-tl-toggle-learner title="点选或划选不想发给 AI（或只想发给 AI）的段落，自动学习生成正则">
+              <i class="fa-solid fa-wand-magic-sparkles"></i><span>框选学习</span>
+            </button>
             <button type="button" class="tl-btn tl-audit-btn ${this.state.showCustomRegexBox ? 'is-active' : ''}" data-tl-toggle-custom-rx title="自由添加要屏蔽的标签名或正则表达式（自动合并进同一条正则）">
               <i class="fa-solid fa-plus"></i><span>自定义</span>
             </button>
@@ -913,19 +934,138 @@ export class TokenLensUI {
       `);
     }
 
-    // Unified merged rules chips (all TokenLens rules live in ONE ST regex!)
+    // Unified merged rules chips (all TokenLens rules live in ONE ST regex + dual-guard!)
     const mergedRules = getMergedRegexRules();
     if (mergedRules.length) {
       parts.push(`
         <div class="tl-rx-chip-row tl-merged-row">
-          <span class="tl-rx-label" title="以下规则已自动合并为酒馆里的同一条正则「${MERGED_REGEX_NAME}」">统一屏蔽(${mergedRules.length})：</span>
+          <span class="tl-rx-label" title="以下规则已启用酒馆原生正则 + 发送前双保险过滤">生效规则(${mergedRules.length})：</span>
           ${mergedRules.map(r => `
-            <span class="tl-merged-chip">
+            <span class="tl-merged-chip ${r.mode === 'include' ? 'is-include' : ''}">
               <span>${esc(r.label)}</span>
-              <button type="button" data-tl-rm-merged="${esc(r.id)}" title="从统一屏蔽正则中移出">×</button>
+              <button type="button" data-tl-rm-merged="${esc(r.id)}" title="移出此规则">×</button>
             </span>
           `).join('')}
           <button type="button" class="tl-floor-pill" data-tl-clear-merged title="彻底删除 TokenLens 创建的屏蔽正则并恢复">全部清空</button>
+        </div>
+      `);
+    }
+
+    // Smart Pattern Learner Panel (tap blocks or drag-select text -> auto-learn head/tail regex!)
+    if (this.state.showLearnerBox) {
+      const histItems = (this.state.report?.items || [])
+        .filter(i => i.subType === 'chat_message' && (i.resolvedContent || i.rawContent))
+        .slice()
+        .sort((a, b) => (b.meta?.mesId ?? 0) - (a.meta?.mesId ?? 0));
+      const pickList = histItems.slice(0, 8);
+      const fIdx = Math.min(this.state.learnerFloorIdx, Math.max(0, pickList.length - 1));
+      const activeFloor = pickList[fIdx] || null;
+      const floorText = activeFloor ? String(activeFloor.resolvedContent || activeFloor.rawContent || '') : '';
+      const blocks = splitMessageIntoBlocks(floorText);
+      const selSet = new Set(this.state.learnerSelectedBlocks);
+
+      const candidateRule = buildRuleFromBoundaries({
+        head: this.state.learnerHead,
+        tail: this.state.learnerTail,
+        mode: this.state.learnerMode,
+        stripDivider: this.state.learnerStripDivider,
+      });
+
+      let learnerPreviewHtml = '';
+      if (candidateRule && histItems.length) {
+        let hitFloors = 0;
+        let savedChars = 0;
+        let firstBefore = null;
+        let firstAfter = null;
+        let firstTitle = '';
+        for (const h of histItems) {
+          const src = String(h.resolvedContent || h.rawContent || '');
+          const res = applyTokenLensRulesToText(src, [candidateRule]);
+          if (res.changed) {
+            hitFloors++;
+            savedChars += Math.max(0, src.length - res.text.length);
+            if (firstBefore === null) {
+              firstBefore = src;
+              firstAfter = res.text;
+              firstTitle = h.title;
+            }
+          }
+        }
+        const approxSavedTokens = Math.round(savedChars * 0.65);
+        learnerPreviewHtml = firstBefore !== null
+          ? `
+            <div class="tl-preview-bar">
+              <span class="tl-rx-label">全聊天命中 <strong>${hitFloors}</strong> 楼 · 约省 <strong>${fmtNum(approxSavedTokens)} t</strong>（示例：${esc(firstTitle)}）</span>
+              <div class="tl-seg-tabs">
+                <button type="button" class="tl-seg-tab ${this.state.learnerPreviewMode === 'diff' ? 'is-active' : ''}" data-tl-learn-pmode="diff">被删高亮</button>
+                <button type="button" class="tl-seg-tab ${this.state.learnerPreviewMode === 'after' ? 'is-active' : ''}" data-tl-learn-pmode="after">实发干净文</button>
+              </div>
+            </div>
+            <div class="tl-diff-box">${renderStrippedDiffHtml(firstBefore, firstAfter, this.state.learnerPreviewMode)}</div>
+          `
+          : `<div class="tl-diff-ctx">当前聊天实发内容暂未命中 <code>${esc(candidateRule.findRegex)}</code>（请微调开头/结尾特征，或直接保存供后续新楼层生效）</div>`;
+      }
+
+      const floorPillsHtml = pickList.map((h, i) => `
+        <button type="button" class="tl-floor-pill ${i === fIdx ? 'is-active' : ''}" data-tl-learn-floor="${i}">
+          #${h.meta?.mesId ?? i}楼 (${fmtShort(h.tokens)})
+        </button>
+      `).join('');
+
+      const blocksHtml = blocks.length
+        ? blocks.map(b => {
+            const isSel = selSet.has(b.index);
+            const previewText = b.text.length > 260 ? `${b.text.slice(0, 140)} … ${b.text.slice(-90)}` : b.text;
+            return `
+              <div class="tl-learn-block ${isSel ? 'is-selected' : ''} ${b.isDivider ? 'is-divider' : ''}" data-tl-learn-block="${b.index}">
+                ${b.isDivider ? '<span class="tl-learn-div-tag">分隔线</span>' : ''}
+                <span class="tl-learn-block-txt">${esc(previewText)}</span>
+              </div>
+            `;
+          }).join('')
+        : '<div class="tl-diff-ctx">当前楼层暂无可框选的实发内容</div>';
+
+      parts.push(`
+        <div class="tl-preview-drawer tl-learner-box">
+          <div class="tl-learn-top">
+            <div class="tl-seg-tabs">
+              <button type="button" class="tl-seg-tab ${this.state.learnerMode === 'exclude' ? 'is-active' : ''}" data-tl-learn-mode="exclude">不发选中块</button>
+              <button type="button" class="tl-seg-tab ${this.state.learnerMode === 'include' ? 'is-active' : ''}" data-tl-learn-mode="include">仅发选中块</button>
+            </div>
+            <div class="tl-learn-tools">
+              <button type="button" class="tl-floor-pill" data-tl-learn-grab title="提取你在下方文字中手动拖选/长按划选的片段">提取划选</button>
+              <button type="button" class="tl-floor-pill" data-tl-learn-add-sample title="再选一段同类块对比，自动求最长公共首尾">加对比(${this.state.learnerSamples.length})</button>
+              <button type="button" class="tl-floor-pill" data-tl-learn-reset title="清空当前选区与样本">重选</button>
+            </div>
+          </div>
+          <div class="tl-floor-pills">${floorPillsHtml}</div>
+          <div class="tl-learn-hint">点下方任意段落即可选中（如 <code>▧VOICE_NOTE:...▧VOICE_NOTE▧</code> 点一下即整块提取），或长按划词后点「提取划选」</div>
+          <div class="tl-learn-blocks" data-tl-learn-blocks>${blocksHtml}</div>
+          <div class="tl-learn-inputs">
+            <label class="tl-learn-field">
+              <span>开头特征</span>
+              <input type="text" class="tl-search" data-tl-learn-head value="${esc(this.state.learnerHead)}" placeholder="例：▧VOICE_NOTE:" />
+            </label>
+            <label class="tl-learn-field">
+              <span>结尾特征</span>
+              <input type="text" class="tl-search" data-tl-learn-tail value="${esc(this.state.learnerTail)}" placeholder="例：▧VOICE_NOTE▧" />
+            </label>
+          </div>
+          ${this.state.learnerMode === 'exclude' ? `
+            <label class="tl-learn-check">
+              <input type="checkbox" data-tl-learn-divider ${this.state.learnerStripDivider ? 'checked' : ''} />
+              <span>顺便清理紧邻的分隔线（如 <code>┄</code> / <code>───</code>）与多余空行</span>
+            </label>
+          ` : `
+            <div class="tl-learn-hint">白名单模式：仅将匹配块发给 AI；若某楼没有匹配块，则自动保留原楼防止发空。</div>
+          `}
+          ${candidateRule ? `<div class="tl-learn-regex-line"><span>生成正则：</span><code>${esc(candidateRule.findRegex)}</code></div>` : ''}
+          ${learnerPreviewHtml}
+          <div class="tl-learn-actions">
+            <button type="button" class="tl-btn tl-btn-primary tl-leak-btn" data-tl-learn-apply ${candidateRule ? '' : 'disabled'}>
+              <i class="fa-solid fa-shield-halved"></i><span>${this.state.learnerMode === 'include' ? '保存白名单（双保险生效）' : '保存屏蔽规则（双保险必生效）'}</span>
+            </button>
+          </div>
         </div>
       `);
     }
@@ -1201,10 +1341,175 @@ export class TokenLensUI {
       });
     });
 
+    // Toggle Smart Pattern Learner panel
+    listEl.querySelectorAll('[data-tl-toggle-learner]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.state.showLearnerBox = !this.state.showLearnerBox;
+        if (this.state.showLearnerBox) this.state.showCustomRegexBox = false;
+        this.renderDetailList();
+      });
+    });
+
+    const getLearnerActiveBlocks = () => {
+      const histItems = (this.state.report?.items || [])
+        .filter(i => i.subType === 'chat_message' && (i.resolvedContent || i.rawContent))
+        .slice()
+        .sort((a, b) => (b.meta?.mesId ?? 0) - (a.meta?.mesId ?? 0));
+      const activeFloor = histItems[Math.min(this.state.learnerFloorIdx, Math.max(0, histItems.length - 1))];
+      const text = activeFloor ? String(activeFloor.resolvedContent || activeFloor.rawContent || '') : '';
+      return splitMessageIntoBlocks(text);
+    };
+
+    const getSelectedBlockSnippet = () => {
+      const blocks = getLearnerActiveBlocks();
+      const idxs = [...this.state.learnerSelectedBlocks].sort((a, b) => a - b);
+      if (!idxs.length) return '';
+      const minI = idxs[0];
+      const maxI = idxs[idxs.length - 1];
+      return blocks.slice(minI, maxI + 1).map(b => b.text).join('\n\n');
+    };
+
+    const learnAndUpdateInputs = (extraSnippet = '') => {
+      const samples = [...this.state.learnerSamples];
+      const current = extraSnippet || getSelectedBlockSnippet();
+      if (current) samples.push(current);
+      const learned = learnFromSamples(samples);
+      this.state.learnerHead = learned.head;
+      this.state.learnerTail = learned.tail;
+    };
+
+    listEl.querySelectorAll('[data-tl-learn-floor]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.state.learnerFloorIdx = Number(btn.dataset.tlLearnFloor);
+        this.state.learnerSelectedBlocks = [];
+        this.renderDetailList();
+      });
+    });
+    listEl.querySelectorAll('[data-tl-learn-mode]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.state.learnerMode = btn.dataset.tlLearnMode;
+        this.renderDetailList();
+      });
+    });
+    listEl.querySelectorAll('[data-tl-learn-pmode]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.state.learnerPreviewMode = btn.dataset.tlLearnPmode;
+        this.renderDetailList();
+      });
+    });
+    listEl.querySelectorAll('[data-tl-learn-block]').forEach(el => {
+      el.addEventListener('click', () => {
+        // If user just dragged to highlight text inside the block, don't override with click toggle
+        const selText = window.getSelection?.()?.toString?.().trim();
+        if (selText && selText.length >= 2) return;
+        const idx = Number(el.dataset.tlLearnBlock);
+        const cur = new Set(this.state.learnerSelectedBlocks);
+        if (cur.has(idx)) cur.delete(idx);
+        else cur.add(idx);
+        this.state.learnerSelectedBlocks = [...cur].sort((a, b) => a - b);
+        learnAndUpdateInputs();
+        this.renderDetailList();
+      });
+    });
+    listEl.querySelectorAll('[data-tl-learn-grab]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const selText = window.getSelection?.()?.toString?.().trim();
+        if (!selText) {
+          window.toastr?.info?.('请先在下方段落里长按/拖选一段文字，再点「提取划选」', 'Token透视镜');
+          return;
+        }
+        learnAndUpdateInputs(selText);
+        this.renderDetailList();
+      });
+    });
+    listEl.querySelectorAll('[data-tl-learn-add-sample]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const selText = window.getSelection?.()?.toString?.().trim() || getSelectedBlockSnippet();
+        if (!selText) {
+          window.toastr?.info?.('请先点选或划选一段内容，再加入对比样本', 'Token透视镜');
+          return;
+        }
+        this.state.learnerSamples.push(selText);
+        this.state.learnerSelectedBlocks = [];
+        const learned = learnFromSamples(this.state.learnerSamples);
+        this.state.learnerHead = learned.head;
+        this.state.learnerTail = learned.tail;
+        window.toastr?.success?.(`已加入第 ${this.state.learnerSamples.length} 份对比样本并自动更新首尾特征`, 'Token透视镜');
+        this.renderDetailList();
+      });
+    });
+    listEl.querySelectorAll('[data-tl-learn-reset]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.state.learnerSelectedBlocks = [];
+        this.state.learnerSamples = [];
+        this.state.learnerHead = '';
+        this.state.learnerTail = '';
+        this.renderDetailList();
+      });
+    });
+    const bindLearnerTextInput = (selector, stateKey) => {
+      const inp = listEl.querySelector(selector);
+      if (!inp) return;
+      inp.addEventListener('input', (e) => {
+        this.state[stateKey] = e.target.value;
+        const pos = e.target.selectionStart;
+        this.renderDetailList();
+        const fresh = this.win.querySelector(selector);
+        if (fresh) {
+          fresh.focus();
+          try { fresh.setSelectionRange(pos, pos); } catch { /* ignore */ }
+        }
+      });
+    };
+    bindLearnerTextInput('[data-tl-learn-head]', 'learnerHead');
+    bindLearnerTextInput('[data-tl-learn-tail]', 'learnerTail');
+    const divChk = listEl.querySelector('[data-tl-learn-divider]');
+    if (divChk) {
+      divChk.addEventListener('change', () => {
+        this.state.learnerStripDivider = Boolean(divChk.checked);
+        this.renderDetailList();
+      });
+    }
+    listEl.querySelectorAll('[data-tl-learn-apply]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const built = buildRuleFromBoundaries({
+          head: this.state.learnerHead,
+          tail: this.state.learnerTail,
+          mode: this.state.learnerMode,
+          stripDivider: this.state.learnerStripDivider,
+        });
+        if (!built) return;
+        btn.disabled = true;
+        try {
+          const created = await createPromptOnlyRegex({
+            id: `learned:${built.mode}:${built.body}`,
+            label: built.label,
+            findRegex: built.findRegex,
+            mode: built.mode,
+            head: built.head,
+            tail: built.tail,
+            stripDivider: built.stripDivider,
+          });
+          this.state.lastCreatedRegex = created.id ? { id: created.id, scriptName: created.scriptName } : null;
+          this.state.showLearnerBox = false;
+          this.state.learnerSelectedBlocks = [];
+          this.state.learnerSamples = [];
+          this.state.learnerHead = '';
+          this.state.learnerTail = '';
+          await this.refresh();
+        } catch (err) {
+          window.toastr?.error?.(err?.message || String(err), 'Token透视镜');
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      });
+    });
+
     // Toggle custom regex builder & live preview
     listEl.querySelectorAll('[data-tl-toggle-custom-rx]').forEach(btn => {
       btn.addEventListener('click', () => {
         this.state.showCustomRegexBox = !this.state.showCustomRegexBox;
+        if (this.state.showCustomRegexBox) this.state.showLearnerBox = false;
         this.renderDetailList();
       });
     });

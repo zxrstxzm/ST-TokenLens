@@ -1008,7 +1008,7 @@ export class TokenLensUI {
 
       const floorPillsHtml = pickList.map((h, i) => `
         <button type="button" class="tl-floor-pill ${i === fIdx ? 'is-active' : ''}" data-tl-learn-floor="${i}">
-          #${h.meta?.mesId ?? i}楼 (${fmtShort(h.tokens)})
+          #${h.meta?.mesId ?? i}楼${i === 0 ? '·最新' : ''} (${fmtShort(h.tokens)})
         </button>
       `).join('');
 
@@ -1039,7 +1039,7 @@ export class TokenLensUI {
             </div>
           </div>
           <div class="tl-floor-pills">${floorPillsHtml}</div>
-          <div class="tl-learn-hint">点下方任意段落即可选中（如 <code>▧VOICE_NOTE:...▧VOICE_NOTE▧</code> 点一下即整块提取），或长按划词后点「提取划选」</div>
+          <div class="tl-learn-hint">此处<strong>仅展示该楼实际会发给 AI 的内容</strong>（若「最新楼」仍看到已排除标签，通常是你的正则设了<code>最小深度≥1</code>，切到上一楼即可验证）；点任意段落即可选中</div>
           <div class="tl-learn-blocks" data-tl-learn-blocks>${blocksHtml}</div>
           <div class="tl-learn-inputs">
             <label class="tl-learn-field">

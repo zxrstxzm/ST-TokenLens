@@ -1942,7 +1942,7 @@
   background: none;
   border: 0;
   color: var(--tl-muted);
-  padding: 4px clamp(7px, 2.5cqw, 12px);
+  padding: 4px clamp(5px, 1.9cqw, 9px);
 }
 
 .tl-cat-stage .nd-tools .nd-poses button:hover {
@@ -1992,6 +1992,15 @@
   }
 }
 
+@container tl-cat (width < 420px) {
+  .tl-cat-stage .nd-tools .nd-wide {
+    display: none;
+  }
+  .tl-cat-stage .nd-tools > button {
+    padding-inline: 4px;
+  }
+}
+
 @container tl-cat (width < 390px) {
   .tl-cat-stage .nd-tools .nd-wide {
     display: none;
@@ -2011,6 +2020,19 @@
   .tl-cat-stage .nd-tools .nd-wide {
     display: none;
   }
+}
+
+@container tl-cat (width < 340px) {
+  .tl-cat-stage .nd-tools .nd-library-text {
+    display: none;
+  }
+  .tl-cat-stage .nd-tools [data-nd-library] {
+    padding: 5px;
+  }
+}
+
+.tl-cat-stage .nd-art {
+  display: block;
 }
 
 .tl-cat-stage .nd-figure::before {
@@ -2064,7 +2086,7 @@
 }
 
 .tl-cat-stage .nd-grid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
 .tl-cat-stage .nd-grid canvas,
@@ -2087,10 +2109,12 @@
   inset-block: 85% 4%;
 }
 
-.tl-cat-stage .nd-figure:has(canvas) .nd-shine:last-child {
+.tl-cat-stage .nd-figure:has(canvas) .nd-shine:last-child,
+.tl-cat-stage .nd-figure:has([data-kind="beads"]) .nd-shine {
   display: none;
 }
 
-.tl-cat-stage .nd-grid img {
-  width: 54px;
+.tl-cat-stage .nd-grid img,
+.tl-cat-stage .nd-grid canvas {
+  width: min(100%, 54px);
 }

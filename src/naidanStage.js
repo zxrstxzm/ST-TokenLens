@@ -6,6 +6,7 @@
  */
 
 import '../preview-assets/naidan/pixel.js';
+import '../preview-assets/naidan/beads.js';
 import { getPref, setPref } from './storage.js';
 
 const MODE_KEY = 'st-tokenlens.naidan-mode.v1';
@@ -13,11 +14,18 @@ const STILL_KEY = 'st-tokenlens.naidan-still.v1';
 const ACTIVE_SLOT_KEY = 'st-tokenlens.active-slot.v1';
 
 const POSES = Object.freeze({
+  beads: '拼豆',
   pixel: '像素',
   blink: '眨眼',
   laugh: '大笑',
   hug: '抱枕',
 });
+
+function getFigurineEngine(key) {
+  if (key === 'beads') return globalThis.TokenLensBeadEgg || null;
+  if (key === 'pixel') return globalThis.TokenLensPixelEgg || null;
+  return null;
+}
 
 function plushSrc(key, still) {
   return new URL(`../preview-assets/naidan/${key}${still ? '-still' : ''}.webp`, import.meta.url).href;
@@ -30,7 +38,7 @@ function getSavedMode() {
   // First time after upgrade: respect existing user's active standee slot if they already imported one;
   // otherwise default to the new 3D pixel Naidan!
   const hasStandee = Boolean(getPref(ACTIVE_SLOT_KEY, null));
-  return hasStandee ? null : 'pixel';
+  return hasStandee ? null : 'beads';
 }
 
 function getSavedStill() {
@@ -52,14 +60,14 @@ export function bindStageWithNaidan(stage, onSelect, bindCatFigurineInteractions
     if (list) {
       list.setAttribute('aria-label', '选择奶蛋、像素咪或收藏立牌');
       list.insertAdjacentHTML('afterbegin', `
-        <div class="tl-pose-sec-title">奶蛋 <small>像素与毛绒</small></div>
+        <div class="tl-pose-sec-title">奶蛋 <small>拼豆、像素与毛绒</small></div>
         <div class="tl-pose-grid nd-grid">${entries.map(([key, name]) => `
-          <button type="button" data-plush="${key}">${key === 'pixel' ? '<canvas aria-hidden="true"></canvas>' : `<img src="${plushSrc(key, true)}" alt="">`}<span>${name}</span></button>`).join('')}
+          <button type="button" data-plush="${key}">${getFigurineEngine(key) ? '<canvas aria-hidden="true"></canvas>' : `<img src="${plushSrc(key, true)}" alt="">`}<span>${name}</span></button>`).join('')}
         </div>`);
-      const thumbCanvas = list.querySelector('.nd-grid canvas');
-      if (thumbCanvas && globalThis.TokenLensPixelEgg?.thumbnail) {
-        globalThis.TokenLensPixelEgg.thumbnail(thumbCanvas);
-      }
+      list.querySelectorAll('.nd-grid canvas').forEach(canvas => {
+        const key = canvas.closest('button')?.dataset?.plush;
+        getFigurineEngine(key)?.thumbnail?.(canvas);
+      });
       list.querySelectorAll('[data-plush]').forEach(btn => {
         btn.addEventListener('click', () => {
           setPref(MODE_KEY, btn.dataset.plush);
@@ -83,8 +91,8 @@ export function bindStageWithNaidan(stage, onSelect, bindCatFigurineInteractions
 
   tools.classList.add('nd-tools');
   tools.innerHTML = `
-    <button type="button" data-nd-library title="切回像素咪、图片导入与立牌收藏">
-      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M2 10 2 3 7 6Q10 5 13 6L18 3V10C21 20 -1 20 2 10Z"/><path d="M7 10v2m6-2v2"/></svg>像素咪<span class="nd-wide">/ 立牌</span>
+    <button type="button" data-nd-library aria-label="像素咪与立牌" title="切回像素咪、图片导入与立牌收藏">
+      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M2 10 2 3 7 6Q10 5 13 6L18 3V10C21 20 -1 20 2 10Z"/><path d="M7 10v2m6-2v2"/></svg><span class="nd-library-text">像素咪</span><span class="nd-wide">/ 立牌</span>
     </button>
     <div class="nd-poses" role="group" aria-label="奶蛋动作">${entries.map(([key, name]) => `
       <button type="button" data-plush="${key}">${name}</button>`).join('')}
@@ -113,13 +121,15 @@ export function bindStageWithNaidan(stage, onSelect, bindCatFigurineInteractions
     clearTimeout(laughTimer);
     pixel?.destroy();
     pixel = null;
-    if (key === 'pixel' && globalThis.TokenLensPixelEgg?.mount) {
+    const engine = getFigurineEngine(key);
+    if (engine?.mount) {
       const canvas = document.createElement('canvas');
+      canvas.dataset.kind = key;
       art.replaceChildren(canvas);
-      pixel = globalThis.TokenLensPixelEgg.mount(canvas, mood, still);
-      figure.title = '拖动旋转像素奶蛋，轻点逗它笑';
+      pixel = engine.mount(canvas, mood, still);
+      figure.title = `拖动旋转${POSES[key] || ''}奶蛋，轻点逗它笑`;
     } else {
-      const imgKey = key === 'pixel' ? 'blink' : key;
+      const imgKey = POSES[key] && !getFigurineEngine(key) ? key : 'blink';
       img.dataset.kind = imgKey;
       img.src = plushSrc(imgKey, still);
       if (!img.isConnected) art.replaceChildren(img);

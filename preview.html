@@ -191,17 +191,28 @@
     .nd-figure .nd-shine { position: absolute; width: 11%; height: auto; top: 22%; left: 2%; color: #ffcd57; pointer-events: none; }
     .nd-figure .nd-shine:last-child { top: 8%; left: 84%; width: 8%; transform: rotate(22deg); }
     .nd-figure:has([data-kind=hug]) .nd-shine:first-child { top: 63%; }
-    .nd-grid { grid-template-columns: repeat(4,minmax(0,1fr)); }
+    .nd-grid { grid-template-columns: repeat(5,minmax(0,1fr)); }
+    .nd-art { display: block; }
+    .nd-tools .nd-poses button { padding-inline: clamp(5px,1.9cqw,9px); }
+    @container tl-cat (width < 420px) {
+      .nd-tools .nd-wide { display: none; }
+      .nd-tools > button { padding-inline: 4px; }
+    }
+    @container tl-cat (width < 340px) {
+      .nd-tools .nd-library-text { display: none; }
+      .nd-tools [data-nd-library] { padding: 5px; }
+    }
     .nd-grid canvas, .nd-figure canvas { image-rendering: pixelated; pointer-events: none; }
     .nd-grid canvas { max-width: 54px; }
     .nd-figure canvas { position: relative; display: block; width: 100%; }
     .nd-figure:has(canvas)::before { inset-block: 85% 4%; }
-    .nd-figure:has(canvas) .nd-shine:last-child { display: none; }
+    .nd-figure:has(canvas) .nd-shine:last-child,
+    .nd-figure:has([data-kind="beads"]) .nd-shine { display: none; }
     @container tl-cat (width < 390px) {
       .nd-tools .nd-wide { display: none; }
       .nd-tools .nd-poses button { padding-inline: 6px; }
     }
-    .nd-grid img { width: 54px; }
+    .nd-grid img, .nd-grid canvas { width: min(100%,54px); }
     @media (max-width: 660px) {
       .top-bar-left { display: none; }
       .theme-pills { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
@@ -214,7 +225,7 @@
   <div id="top-bar">
     <div class="top-bar-left">
       <i class="fa-solid fa-cat"></i>
-      <span>Token 透视镜 · 像素奶蛋预览</span>
+      <span>Token 透视镜 · 拼豆奶蛋预览</span>
     </div>
     <div class="theme-pills">
       <button class="theme-btn is-active" data-set-theme="dark">深空</button>
@@ -227,7 +238,7 @@
   </div>
 
   <div class="mock-chat">
-    <div class="mock-msg"><b>#41楼 · 你</b><br/>拖动像素奶蛋可以转到背面，点一下逗它笑。选「眨眼」「大笑」「抱枕」切回毛绒款。</div>
+    <div class="mock-msg"><b>#41楼 · 你</b><br/>移动鼠标，拼豆奶蛋会看向你。拖动看背面，轻点逗它笑。选「像素」就能切回原版。</div>
     <div class="mock-msg"><b>#42楼 · 沉渊</b><br/>点周围的标签查看 Token 明细。切到像素咪或立牌后，点左上角的形象名就能换回奶蛋。</div>
   </div>
 
@@ -235,6 +246,7 @@
 
   <script src="./src/catFigurine.js"></script>
   <script src="./preview-assets/naidan/pixel.js"></script>
+  <script src="./preview-assets/naidan/beads.js"></script>
   <script>
     const { buildCatFigurineHTML, bindCatFigurineInteractions } = globalThis.STTokenLensCat;
     const CATEGORY_META = {
@@ -346,9 +358,10 @@
     }
 
     const plush = {
-      mode: 'pixel', still: matchMedia('(prefers-reduced-motion: reduce)').matches,
-      poses: { pixel: '像素', blink: '眨眼', laugh: '大笑', hug: '抱枕' },
+      mode: 'beads', still: matchMedia('(prefers-reduced-motion: reduce)').matches,
+      poses: { beads: '拼豆', pixel: '像素', blink: '眨眼', laugh: '大笑', hug: '抱枕' },
     };
+    const figurines = { beads: TokenLensBeadEgg, pixel: TokenLensPixelEgg };
     const plushSrc = (key, still) => `./preview-assets/naidan/${key}${still ? '-still' : ''}.webp`;
 
     // Keep the preview out of the real gallery, its storage and its animation loop.
@@ -360,11 +373,13 @@
         stage.querySelector('[data-pixel="choose"]').title = '切换奶蛋、像素咪或收藏立牌';
         list.setAttribute('aria-label', '选择奶蛋、像素咪或收藏立牌');
         list.insertAdjacentHTML('afterbegin', `
-          <div class="tl-pose-sec-title">奶蛋 <small>像素与毛绒</small></div>
+          <div class="tl-pose-sec-title">奶蛋 <small>拼豆、像素与毛绒</small></div>
           <div class="tl-pose-grid nd-grid">${entries.map(([key, name]) => `
-            <button type="button" data-plush="${key}">${key === 'pixel' ? '<canvas aria-hidden="true"></canvas>' : `<img src="${plushSrc(key, true)}" alt="">`}<span>${name}</span></button>`).join('')}
+            <button type="button" data-plush="${key}">${figurines[key] ? '<canvas aria-hidden="true"></canvas>' : `<img src="${plushSrc(key, true)}" alt="">`}<span>${name}</span></button>`).join('')}
           </div>`);
-        TokenLensPixelEgg.thumbnail(list.querySelector('.nd-grid canvas'));
+        list.querySelectorAll('.nd-grid canvas').forEach(canvas => {
+          figurines[canvas.closest('button').dataset.plush].thumbnail(canvas);
+        });
         list.querySelectorAll('[data-plush]').forEach(btn => {
           btn.onclick = () => { plush.mode = btn.dataset.plush; render(); };
         });
@@ -380,8 +395,8 @@
       });
       tools.classList.add('nd-tools');
       tools.innerHTML = `
-        <button type="button" data-nd-library title="切回像素咪、图片导入与立牌收藏">
-          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M2 10 2 3 7 6Q10 5 13 6L18 3V10C21 20 -1 20 2 10Z"/><path d="M7 10v2m6-2v2"/></svg>像素咪<span class="nd-wide">/ 立牌</span>
+        <button type="button" data-nd-library aria-label="像素咪与立牌" title="切回像素咪、图片导入与立牌收藏">
+          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M2 10 2 3 7 6Q10 5 13 6L18 3V10C21 20 -1 20 2 10Z"/><path d="M7 10v2m6-2v2"/></svg><span class="nd-library-text">像素咪</span><span class="nd-wide">/ 立牌</span>
         </button>
         <div class="nd-poses" role="group" aria-label="奶蛋动作">${entries.map(([key, name]) => `
           <button type="button" data-plush="${key}">${name}</button>`).join('')}
@@ -403,11 +418,12 @@
         clearTimeout(laughTimer);
         pixel?.destroy();
         pixel = null;
-        if (key === 'pixel') {
+        if (figurines[key]) {
           const canvas = document.createElement('canvas');
+          canvas.dataset.kind = key;
           art.replaceChildren(canvas);
-          pixel = TokenLensPixelEgg.mount(canvas, mood, plush.still);
-          figure.title = '拖动旋转像素奶蛋，轻点逗它笑';
+          pixel = figurines[key].mount(canvas, mood, plush.still);
+          figure.title = `拖动旋转${plush.poses[key]}奶蛋，轻点逗它笑`;
         } else {
           img.dataset.kind = key;
           img.src = plushSrc(key, plush.still);

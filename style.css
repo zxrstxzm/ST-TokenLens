@@ -1923,3 +1923,174 @@
   display: flex;
   justify-content: flex-end;
 }
+
+/* Naidan (奶蛋) Companion Stage */
+.tl-cat-stage .nd-tools {
+  gap: 4px;
+  inset-inline: 10px;
+}
+
+.tl-cat-stage .nd-tools .nd-poses {
+  display: flex;
+  background: var(--tl-surface-strong);
+  border-radius: 10px;
+  padding: 2px;
+  border: 1px solid var(--tl-border);
+}
+
+.tl-cat-stage .nd-tools .nd-poses button {
+  background: none;
+  border: 0;
+  color: var(--tl-muted);
+  padding: 4px clamp(7px, 2.5cqw, 12px);
+}
+
+.tl-cat-stage .nd-tools .nd-poses button:hover {
+  color: var(--tl-text);
+}
+
+.tl-cat-stage .nd-tools .nd-poses button[aria-pressed="true"] {
+  background: #ffe196;
+  color: #573b16;
+  font-weight: 700;
+  box-shadow: inset 0 1px 0 #fff6;
+}
+
+.tl-cat-stage .nd-tools > button {
+  padding: 5px 8px;
+  border-color: transparent;
+  background: transparent;
+  white-space: nowrap;
+}
+
+.tl-cat-stage .nd-field {
+  inset-block: 37px 36px;
+  background: radial-gradient(ellipse closest-side, #ffda8238, transparent);
+}
+
+.tl-cat-stage .nd-field::after {
+  display: none;
+}
+
+.tl-cat-stage .nd-figure {
+  position: relative;
+  width: min(100cqh - 74px, 100cqw - 128px, 310px);
+  aspect-ratio: 1;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 46%;
+  cursor: grab;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  perspective: 580px;
+}
+
+@container tl-cat (width >= 455px) {
+  .tl-cat-stage .nd-figure {
+    width: min(100cqh - 74px, 100cqw - 202px, 310px);
+  }
+}
+
+@container tl-cat (width < 390px) {
+  .tl-cat-stage .nd-tools .nd-wide {
+    display: none;
+  }
+  .tl-cat-stage .nd-tools .nd-poses button {
+    padding-inline: 6px;
+  }
+}
+
+@container tl-cat (width < 345px) {
+  .tl-cat-stage .nd-tools {
+    inset-inline: 5px;
+  }
+  .tl-cat-stage .nd-tools > button {
+    padding-inline: 4px;
+  }
+  .tl-cat-stage .nd-tools .nd-wide {
+    display: none;
+  }
+}
+
+.tl-cat-stage .nd-figure::before {
+  content: '';
+  position: absolute;
+  inset: 89% 12% 0;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, #3b210d80, transparent 70%);
+  pointer-events: none;
+}
+
+.tl-cat-stage .nd-figure img {
+  display: block;
+  width: 100%;
+  pointer-events: none;
+  transform-origin: 50% 83%;
+  transition: transform 0.42s cubic-bezier(0.18, 1.65, 0.45, 1);
+}
+
+.tl-cat-stage .nd-figure:active {
+  cursor: grabbing;
+}
+
+.tl-cat-stage .nd-figure:active img {
+  transition: none;
+}
+
+.tl-cat-stage .nd-figure img[data-kind="hug"] {
+  transform-origin: 55% 87%;
+}
+
+.tl-cat-stage .nd-figure .nd-shine {
+  position: absolute;
+  width: 11%;
+  height: auto;
+  top: 22%;
+  left: 2%;
+  color: #ffcd57;
+  pointer-events: none;
+}
+
+.tl-cat-stage .nd-figure .nd-shine:last-child {
+  top: 8%;
+  left: 84%;
+  width: 8%;
+  transform: rotate(22deg);
+}
+
+.tl-cat-stage .nd-figure:has([data-kind="hug"]) .nd-shine:first-child {
+  top: 63%;
+}
+
+.tl-cat-stage .nd-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.tl-cat-stage .nd-grid canvas,
+.tl-cat-stage .nd-figure canvas {
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+
+.tl-cat-stage .nd-grid canvas {
+  max-width: 54px;
+}
+
+.tl-cat-stage .nd-figure canvas {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+
+.tl-cat-stage .nd-figure:has(canvas)::before {
+  inset-block: 85% 4%;
+}
+
+.tl-cat-stage .nd-figure:has(canvas) .nd-shine:last-child {
+  display: none;
+}
+
+.tl-cat-stage .nd-grid img {
+  width: 54px;
+}

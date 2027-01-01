@@ -28,6 +28,7 @@ import {
   applyTokenLensRulesToText,
 } from './learner.js';
 import './catFigurine.js';
+import { bindStageWithNaidan } from './naidanStage.js';
 const { buildCatFigurineHTML, bindCatFigurineInteractions } = globalThis.STTokenLensCat;
 
 const WINDOW_ID = 'st-tokenlens-window';
@@ -675,7 +676,12 @@ export class TokenLensUI {
       maxContext: r.maxContext,
       categoryMeta: CATEGORY_META,
     });
-    this._cleanupFigurine = bindCatFigurineInteractions(stage, (cat) => this.enterCategory(cat));
+    this._cleanupFigurine = bindStageWithNaidan(
+      stage,
+      (cat) => this.enterCategory(cat),
+      bindCatFigurineInteractions,
+      () => this.renderFigurine(),
+    );
 
     const denom = Math.max(1, r.estimatedTotal);
     const cats = Object.values(CATEGORY_META);

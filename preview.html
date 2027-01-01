@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Token 透视镜 (ST-TokenLens) · 3D 像素咪预览</title>
+  <title>Token 透视镜 (ST-TokenLens) · 奶蛋 · 动态预览</title>
   <link rel="stylesheet" href="./style.css" />
   <style>
     :root {
@@ -160,32 +160,81 @@
     .fa-eye::before { content: '◎'; }
     @media (max-width: 535px) { .top-bar-left { display:none; } }
     .preview-toast.show { opacity: 1; }
+    /* The optional plush stage belongs to this preview only. */
+    .nd-tools { gap: 4px; inset-inline: 10px; }
+    .nd-tools .nd-poses { display: flex; background: var(--tl-surface-strong); border-radius: 10px; padding: 2px; border: 1px solid var(--tl-border); }
+    .nd-tools .nd-poses button { background: none; border: 0; color: var(--tl-muted); padding: 4px clamp(7px, 2.5cqw, 12px); }
+    .nd-tools .nd-poses button:hover { color: var(--tl-text); }
+    .nd-tools .nd-poses button[aria-pressed=true] { background: #ffe196; color: #573b16; font-weight: 700; box-shadow: inset 0 1px 0 #fff6; }
+    .nd-tools > button { padding: 5px 8px; border-color: transparent; background: transparent; white-space: nowrap; }
+    .nd-field { inset-block: 37px 36px; background: radial-gradient(ellipse closest-side, #ffda8238, transparent); }
+    .tl-cat-stage .nd-field::after { display: none; }
+    .nd-figure {
+      position: relative; width: min(100cqh - 74px, 100cqw - 128px, 310px); aspect-ratio: 1;
+      padding: 0; background: none; border: 0; border-radius: 46%; cursor: grab; touch-action: none;
+      -webkit-tap-highlight-color: transparent; perspective: 580px;
+    }
+    @container tl-cat (width >= 455px) { .nd-figure { width: min(100cqh - 74px, 100cqw - 202px, 310px); } }
+    @container tl-cat (width < 345px) {
+      .nd-tools { inset-inline: 5px; }
+      .nd-tools > button { padding-inline: 4px; }
+      .nd-tools .nd-wide { display: none; }
+    }
+    .nd-figure::before {
+      content: ''; position: absolute; inset: 89% 12% 0; border-radius: 50%;
+      background: radial-gradient(ellipse, #3b210d80, transparent 70%); pointer-events: none;
+    }
+    .nd-figure img { display: block; width: 100%; pointer-events: none; transform-origin: 50% 83%; transition: transform .42s cubic-bezier(.18,1.65,.45,1); }
+    .nd-figure:active { cursor: grabbing; }
+    .nd-figure:active img { transition: none; }
+    .nd-figure img[data-kind=hug] { transform-origin: 55% 87%; }
+    .nd-figure .nd-shine { position: absolute; width: 11%; height: auto; top: 22%; left: 2%; color: #ffcd57; pointer-events: none; }
+    .nd-figure .nd-shine:last-child { top: 8%; left: 84%; width: 8%; transform: rotate(22deg); }
+    .nd-figure:has([data-kind=hug]) .nd-shine:first-child { top: 63%; }
+    .nd-grid { grid-template-columns: repeat(4,minmax(0,1fr)); }
+    .nd-grid canvas, .nd-figure canvas { image-rendering: pixelated; pointer-events: none; }
+    .nd-grid canvas { max-width: 54px; }
+    .nd-figure canvas { position: relative; display: block; width: 100%; }
+    .nd-figure:has(canvas)::before { inset-block: 85% 4%; }
+    .nd-figure:has(canvas) .nd-shine:last-child { display: none; }
+    @container tl-cat (width < 390px) {
+      .nd-tools .nd-wide { display: none; }
+      .nd-tools .nd-poses button { padding-inline: 6px; }
+    }
+    .nd-grid img { width: 54px; }
+    @media (max-width: 660px) {
+      .top-bar-left { display: none; }
+      .theme-pills { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
+      .theme-btn { padding-inline: 6px; }
+      #demo-standee-btn span { display: none; }
+    }
   </style>
 </head>
 <body data-theme="dark">
   <div id="top-bar">
     <div class="top-bar-left">
       <i class="fa-solid fa-cat"></i>
-      <span>模拟酒馆顶栏（小窗绝不顶出顶部）</span>
+      <span>Token 透视镜 · 像素奶蛋预览</span>
     </div>
     <div class="theme-pills">
       <button class="theme-btn is-active" data-set-theme="dark">深空</button>
       <button class="theme-btn" data-set-theme="light">浅霜</button>
       <button class="theme-btn" data-set-theme="celadon">雾墨青</button>
       <button class="theme-btn" data-set-theme="rose">蔷薇浅</button>
-      <button class="theme-btn" id="demo-standee-btn" title="加载内置示例角色立绘体验高清 3D 亚克力立牌">✨ 试看高清立牌</button>
+      <button class="theme-btn" id="demo-standee-btn" title="加载内置示例角色立绘体验高清 3D 亚克力立牌"><span>✨ 试看</span>高清立牌</button>
       <button class="theme-btn" id="reopen-btn" style="display:none;">重新打开</button>
     </div>
   </div>
 
   <div class="mock-chat">
-    <div class="mock-msg"><b>#41楼 · 你</b><br/>点「换咪」挑一只像素猫，拖动可以转到背面。也可以导入自己的图片，看看它怎样从像素粒子拼起来。</div>
-    <div class="mock-msg"><b>#42楼 · 沉渊</b><br/>试着点右耳把那个 11.4k 的世界书关掉，再返回看像素咪——表情会从冒汗变成放松下来！</div>
+    <div class="mock-msg"><b>#41楼 · 你</b><br/>拖动像素奶蛋可以转到背面，点一下逗它笑。选「眨眼」「大笑」「抱枕」切回毛绒款。</div>
+    <div class="mock-msg"><b>#42楼 · 沉渊</b><br/>点周围的标签查看 Token 明细。切到像素咪或立牌后，点左上角的形象名就能换回奶蛋。</div>
   </div>
 
   <div class="preview-toast" id="preview-toast"></div>
 
   <script src="./src/catFigurine.js"></script>
+  <script src="./preview-assets/naidan/pixel.js"></script>
   <script>
     const { buildCatFigurineHTML, bindCatFigurineInteractions } = globalThis.STTokenLensCat;
     const CATEGORY_META = {
@@ -294,6 +343,118 @@
       state.view = 'detail';
       state.expandedUid = null;
       render();
+    }
+
+    const plush = {
+      mode: 'pixel', still: matchMedia('(prefers-reduced-motion: reduce)').matches,
+      poses: { pixel: '像素', blink: '眨眼', laugh: '大笑', hug: '抱枕' },
+    };
+    const plushSrc = (key, still) => `./preview-assets/naidan/${key}${still ? '-still' : ''}.webp`;
+
+    // Keep the preview out of the real gallery, its storage and its animation loop.
+    function bindPreviewStage(stage) {
+      const entries = Object.entries(plush.poses);
+      if (!plush.mode) {
+        const stop = bindCatFigurineInteractions(stage, enterCat);
+        const list = stage.querySelector('.tl-pose-list');
+        stage.querySelector('[data-pixel="choose"]').title = '切换奶蛋、像素咪或收藏立牌';
+        list.setAttribute('aria-label', '选择奶蛋、像素咪或收藏立牌');
+        list.insertAdjacentHTML('afterbegin', `
+          <div class="tl-pose-sec-title">奶蛋 <small>像素与毛绒</small></div>
+          <div class="tl-pose-grid nd-grid">${entries.map(([key, name]) => `
+            <button type="button" data-plush="${key}">${key === 'pixel' ? '<canvas aria-hidden="true"></canvas>' : `<img src="${plushSrc(key, true)}" alt="">`}<span>${name}</span></button>`).join('')}
+          </div>`);
+        TokenLensPixelEgg.thumbnail(list.querySelector('.nd-grid canvas'));
+        list.querySelectorAll('[data-plush]').forEach(btn => {
+          btn.onclick = () => { plush.mode = btn.dataset.plush; render(); };
+        });
+        return stop;
+      }
+
+      const tools = stage.querySelector('.tl-pixel-tools');
+      const field = stage.querySelector('.tl-pixel-field');
+      stage.classList.remove('tl-has-image', 'tl-hd-standee');
+      stage.querySelector('.tl-pose-list').remove();
+      stage.querySelectorAll('[data-tl-zone]').forEach(btn => {
+        btn.onclick = () => enterCat(btn.dataset.tlZone);
+      });
+      tools.classList.add('nd-tools');
+      tools.innerHTML = `
+        <button type="button" data-nd-library title="切回像素咪、图片导入与立牌收藏">
+          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M2 10 2 3 7 6Q10 5 13 6L18 3V10C21 20 -1 20 2 10Z"/><path d="M7 10v2m6-2v2"/></svg>像素咪<span class="nd-wide">/ 立牌</span>
+        </button>
+        <div class="nd-poses" role="group" aria-label="奶蛋动作">${entries.map(([key, name]) => `
+          <button type="button" data-plush="${key}">${name}</button>`).join('')}
+        </div>
+        <button type="button" data-pixel="motion"></button>`;
+      const shine = '<svg class="nd-shine" viewBox="0 0 30 36" aria-hidden="true"><path fill="currentColor" d="M11 6Q12 20 22 21Q12 22 11 36Q10 22 0 21Q10 20 11 6M24 0Q24 7 30 8Q24 9 24 16Q23 9 18 8Q23 7 24 0"/></svg>';
+      const mood = field.querySelector('canvas').dataset.mood;
+      field.classList.add('nd-field');
+      field.innerHTML = `<button type="button" class="nd-figure">${shine}<span class="nd-art"></span>${shine}</button>`;
+      const figure = field.querySelector('.nd-figure');
+      const art = figure.querySelector('.nd-art');
+      const img = new Image();
+      img.alt = ''; img.draggable = false;
+      let pixel;
+      const motion = tools.querySelector('[data-pixel="motion"]');
+      const choices = tools.querySelectorAll('[data-plush]');
+      let laughTimer, drag, moved = false;
+      function display(key = plush.mode) {
+        clearTimeout(laughTimer);
+        pixel?.destroy();
+        pixel = null;
+        if (key === 'pixel') {
+          const canvas = document.createElement('canvas');
+          art.replaceChildren(canvas);
+          pixel = TokenLensPixelEgg.mount(canvas, mood, plush.still);
+          figure.title = '拖动旋转像素奶蛋，轻点逗它笑';
+        } else {
+          img.dataset.kind = key;
+          img.src = plushSrc(key, plush.still);
+          if (!img.isConnected) art.replaceChildren(img);
+          figure.title = '轻点奶蛋逗它笑，拖动让它左右摇摆';
+        }
+        figure.setAttribute('aria-label', `奶蛋 · ${plush.poses[key]}，轻点逗它笑`);
+        choices.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.plush === key)));
+        motion.textContent = plush.still ? '播放' : '静止';
+        motion.setAttribute('aria-pressed', String(plush.still));
+      }
+      choices.forEach(b => { b.onclick = () => { plush.mode = b.dataset.plush; display(); }; });
+      motion.onclick = () => { plush.still = !plush.still; display(); };
+      tools.querySelector('[data-nd-library]').onclick = () => {
+        plush.mode = null;
+        render();
+        stage.querySelector('[data-pixel="choose"]').click();
+      };
+      figure.onpointerdown = e => {
+        if (drag || e.button !== 0) return;
+        moved = false;
+        drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+        pixel?.start();
+        figure.setPointerCapture(e.pointerId);
+      };
+      figure.onpointermove = e => {
+        if (drag?.id !== e.pointerId) return;
+        const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+        if (!moved && Math.hypot(dx,dy) < 5) return;
+        moved = true;
+        if (pixel) return pixel.move(dx, dy);
+        const x = Math.tanh(dx / 80), y = Math.tanh(dy / 80);
+        img.style.transform = `rotateY(${x*28}deg) rotateX(${-y*18}deg) rotate(${x*10}deg) scaleY(${1-y*.1})`;
+      };
+      figure.onlostpointercapture = () => { pixel?.end(); drag = null; img.style.transform = ''; };
+      figure.onclick = e => {
+        if (e.detail && moved) return;
+        if (pixel) return pixel.poke();
+        if (plush.mode !== 'laugh') {
+          display('laugh');
+          laughTimer = setTimeout(() => display(), plush.still ? 850 : 4000);
+        } else if (!plush.still) {
+          img.animate([{transform:'none'}, {transform:'scale(1.08,.9)'}, {transform:'translateY(-6%) scale(.95,1.04)'}, {transform:'none'}], {duration:400});
+        }
+      };
+      display();
+      return () => { clearTimeout(laughTimer); pixel?.destroy(); field.replaceChildren(); };
     }
 
     function mountWindow() {
@@ -417,7 +578,7 @@
       if (state.view === 'overview') {
         const stage = win.querySelector('[data-tl="cat-stage"]');
         stage.innerHTML = buildCatFigurineHTML({ totals, totalTokens: total, maxContext: state.maxContext, categoryMeta: CATEGORY_META });
-        state.cleanupFigurine = bindCatFigurineInteractions(stage, enterCat);
+        state.cleanupFigurine = bindPreviewStage(stage);
       }
 
       const denom = Math.max(1, total);
@@ -695,6 +856,7 @@
       </svg>`;
       const dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
       await globalThis.STTokenLensCat.loadDemoImage(dataUrl);
+      plush.mode = null;
       state.view = 'overview';
       render();
       showToast('已切到高清 3D 亚克力立牌！拖动可看立体厚边，轻点人物会 Q 弹，也可点「导入图片」换自己的图～');
